@@ -12,7 +12,7 @@
     <meta name="description"
         content="초보자도 쉽게 즐길 수 있는 축구 감독 게임입니다. '슈퍼리그'세계관에서 강한 팀으로 우승하거나, 약체 팀으로 차근차근 올라가세요. 팀을 구성하고, 전술을 선택하고, 승리하세요!">
     <link rel="shortcut icon" href="./favicon.ico">
-    <link rel="stylesheet" href="style.css?v=20261122_02">
+    <link rel="stylesheet" href="style.css?v=20261211_01">
 </head>
 
 <body>
@@ -1936,16 +1936,34 @@
     </div>
 
     <!-- 랜덤 이벤트 모달 -->
-    <div id="randomEventModal" class="modal" style="display: none; z-index: 9999;">
-        <div class="modal-content"
-            style="max-width: 500px; text-align: center; padding: 40px; background: #222; border: 2px solid #555;">
-            <img id="eventPlayerImg" src="" alt="선수 사진"
-                style="display: none; width: 150px; height: 150px; border-radius: 50%; object-fit: cover; border: 4px solid #ffd700; margin: 0 auto 20px; box-shadow: 0 4px 15px rgba(0,0,0,0.5);">
-            <h2 id="eventTitle" style="margin: 0 0 20px 0; font-size: 1.8rem; color: #fff;"></h2>
-            <p id="eventContent"
-                style="font-size: 1rem; color: #ddd; margin-bottom: 30px; line-height: 1.6; white-space: pre-wrap; text-align: left; background: rgba(0,0,0,0.3); padding: 15px; border-radius: 8px;">
-            </p>
-            <div id="eventOptionsContainer" style="font-size: 1.1rem;"></div>
+    <div id="randomEventModal" class="modal event-modal-overlay" style="display: none; z-index: 9999;">
+        <div class="modal-content event-modal-card" id="eventModalCard" data-event-type="consulting">
+            <div class="event-modal-accent"></div>
+
+            <div class="event-modal-topbar">
+                <span class="event-category-pill" id="eventCategoryBadge"></span>
+                <span class="event-topbar-meta" id="eventTopbarMeta">CLUB BRIEFING</span>
+            </div>
+
+            <div class="event-modal-header">
+                <div class="event-subject-row" id="eventSubjectRow">
+                    <div class="event-avatar-wrap" id="eventAvatarWrap">
+                        <img id="eventPlayerImg" class="event-player-img" src="" alt="선수 사진" style="display: none;">
+                        <div id="eventEmblemIcon" class="event-emblem-icon" style="display: none;"></div>
+                    </div>
+                    <div class="event-subject-info">
+                        <h2 id="eventTitle" class="event-title"></h2>
+                        <div id="eventSubjectMeta" class="event-subject-meta"></div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="event-modal-body">
+                <div id="eventQuoteBox" class="event-quote-box" style="display: none;"></div>
+                <p id="eventContent" class="event-content"></p>
+                <div id="eventExtraPanel" class="event-extra-panel" style="display: none;"></div>
+                <div id="eventOptionsContainer" class="event-options-container"></div>
+            </div>
         </div>
     </div>
 
@@ -1986,7 +2004,7 @@
     <script src="formation.js"></script>
     <!-- autosave.js는 script.js에 통합되었으므로 제거합니다. -->
     <!-- <script src="autosave.js"></script> -->
-    <script src="events.js"></script>
+    <script src="events.js?v=20261211_01"></script>
     <script src="mail.js"></script>
     <script src="worldcup.js"></script>
     <script src="legendLeague.js"></script>

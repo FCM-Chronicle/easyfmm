@@ -145,6 +145,107 @@ class EventManager {
         }
     }
     
+    // 아이콘 노드 생성 헬퍼 (icons.js 연동)
+    _makeIcon(name, sizeClass = 'sm') {
+        if (typeof window.createIcon === 'function') {
+            return window.createIcon(name, sizeClass);
+        }
+        return null;
+    }
+
+    // 수치 변동 칩 생성 헬퍼
+    _makeStatChip(label, tone = 'neutral') {
+        const chip = document.createElement('span');
+        chip.className = `event-stat-chip is-${tone}`;
+        chip.textContent = label;
+        return chip;
+    }
+
+    // 선택지 카드 버튼 생성 헬퍼
+    _makeChoiceCard({ indexLabel, title, desc, chips = [], variant = 'default', onClick }) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `event-choice-card${variant !== 'default' ? ` is-${variant}` : ''}`;
+
+        const badge = document.createElement('span');
+        badge.className = 'event-choice-index';
+        badge.textContent = indexLabel;
+
+        const main = document.createElement('span');
+        main.className = 'event-choice-main';
+
+        const titleEl = document.createElement('span');
+        titleEl.className = 'event-choice-title';
+        titleEl.textContent = title;
+        main.appendChild(titleEl);
+
+        if (desc) {
+            const descEl = document.createElement('span');
+            descEl.className = 'event-choice-desc';
+            descEl.textContent = desc;
+            main.appendChild(descEl);
+        }
+
+        if (chips.length > 0) {
+            const chipRow = document.createElement('span');
+            chipRow.className = 'event-chip-row';
+            chips.forEach((c) => chipRow.appendChild(this._makeStatChip(c.label, c.tone)));
+            main.appendChild(chipRow);
+        }
+
+        const arrow = document.createElement('span');
+        arrow.className = 'event-choice-arrow';
+        const chev = this._makeIcon('chevron_right', 'sm');
+        if (chev) arrow.appendChild(chev);
+        else arrow.textContent = '›';
+
+        btn.append(badge, main, arrow);
+        btn.addEventListener('click', onClick);
+        return btn;
+    }
+
+    // 선수 메타 배지 채우기
+    _renderPlayerMeta(container, player, extraLabel = '') {
+        container.replaceChildren();
+        if (!player) {
+            if (extraLabel) {
+                const span = document.createElement('span');
+                span.className = 'event-meta-text';
+                span.textContent = extraLabel;
+                container.appendChild(span);
+            }
+            return;
+        }
+
+        if (player.position) {
+            const posBadge = document.createElement('span');
+            posBadge.className = 'event-pos-badge';
+            posBadge.textContent = player.position;
+            container.appendChild(posBadge);
+        }
+        if (typeof player.rating === 'number') {
+            const ovrBadge = document.createElement('span');
+            ovrBadge.className = 'event-ovr-badge';
+            ovrBadge.textContent = `OVR ${player.rating}`;
+            container.appendChild(ovrBadge);
+        }
+        if (player.age) {
+            const ageText = document.createElement('span');
+            ageText.className = 'event-meta-text';
+            ageText.textContent = `${player.age}세`;
+            container.appendChild(ageText);
+        }
+        if (extraLabel) {
+            const sep = document.createElement('span');
+            sep.className = 'event-meta-dot';
+            sep.textContent = '·';
+            const tag = document.createElement('span');
+            tag.className = 'event-meta-text';
+            tag.textContent = extraLabel;
+            container.append(sep, tag);
+        }
+    }
+
     // 모달을 표시하는 기능
     showEventModal(eventData, callback) {
         if (!eventData) {
@@ -158,93 +259,294 @@ class EventManager {
             return;
         }
 
+        const card = document.getElementById('eventModalCard');
+        const categoryBadge = document.getElementById('eventCategoryBadge');
+        const topbarMeta = document.getElementById('eventTopbarMeta');
         const playerImg = document.getElementById('eventPlayerImg');
+        const emblemIcon = document.getElementById('eventEmblemIcon');
         const titleEl = document.getElementById('eventTitle');
+        const subjectMetaEl = document.getElementById('eventSubjectMeta');
+        const quoteBox = document.getElementById('eventQuoteBox');
         const contentEl = document.getElementById('eventContent');
+        const extraPanel = document.getElementById('eventExtraPanel');
         const optionsContainer = document.getElementById('eventOptionsContainer');
 
-        if (playerImg) {
-            if (eventData.player) {
+        // 초기화
+        if (quoteBox) {
+            quoteBox.style.display = 'none';
+            quoteBox.replaceChildren();
+        }
+        if (extraPanel) {
+            extraPanel.style.display = 'none';
+            extraPanel.replaceChildren();
+        }
+        if (contentEl) {
+            contentEl.style.display = 'block';
+            contentEl.textContent = '';
+        }
+
+        // 이벤트 유형별 테마 & 상단 배지
+        let visualType = eventData.type || 'consulting';
+        if (eventData.type === 'locker_room' && eventData.event && eventData.event.effect) {
+            const eff = eventData.event.effect;
+            if ((eff.morale || 0) < 0 && (eff.rating || 0) <= 0) {
+                visualType = 'locker_negative';
+            }
+        }
+        if (card) card.setAttribute('data-event-type', visualType);
+
+        const badgeMetaMap = {
+            consulting: { icon: 'chat', label: '1:1 면담', meta: 'PLAYER CONSULTATION' },
+            wage_demand: { icon: 'coins', label: '주급 협상', meta: 'CONTRACT REQUEST' },
+            locker_room: { icon: 'squad', label: '라커룸 리포트', meta: 'TEAM REPORT' },
+            locker_negative: { icon: 'alert', label: '라커룸 이슈', meta: 'TEAM ALERT' }
+        };
+        const badgeCfg = badgeMetaMap[visualType] || badgeMetaMap.consulting;
+
+        if (categoryBadge) {
+            categoryBadge.replaceChildren();
+            const ic = this._makeIcon(badgeCfg.icon, 'xs');
+            if (ic) categoryBadge.appendChild(ic);
+            const txt = document.createElement('span');
+            txt.textContent = badgeCfg.label;
+            categoryBadge.appendChild(txt);
+        }
+        if (topbarMeta) topbarMeta.textContent = badgeCfg.meta;
+
+        // 아바타 / 엠블럼 처리
+        if (eventData.player) {
+            if (playerImg) {
                 setPlayerPhoto(playerImg, eventData.player);
                 playerImg.style.display = 'block';
-            } else {
-                playerImg.style.display = 'none';
+            }
+            if (emblemIcon) emblemIcon.style.display = 'none';
+        } else {
+            if (playerImg) playerImg.style.display = 'none';
+            if (emblemIcon) {
+                emblemIcon.replaceChildren();
+                const ic = this._makeIcon(visualType === 'locker_negative' ? 'alert' : 'squad', 'md');
+                if (ic) emblemIcon.appendChild(ic);
+                emblemIcon.style.display = 'flex';
             }
         }
 
-        if (titleEl) titleEl.textContent = eventData.title;
-        if (contentEl) contentEl.textContent = eventData.content;
+        // 유형별 본문 및 선택지 구성
+        if (optionsContainer) optionsContainer.replaceChildren();
 
-        if (optionsContainer) {
-            optionsContainer.replaceChildren();
+        if (eventData.type === 'consulting') {
+            const player = eventData.player;
+            const scenario = eventData.scenario;
 
-            if (eventData.type === 'consulting') {
-                eventData.scenario.options.forEach((opt, idx) => {
-                    const btn = document.createElement('button');
-                    btn.className = 'btn primary';
-                    btn.style.cssText = 'display: block; width: 100%; margin-bottom: 12px; padding: 15px; font-size: 1.1rem; text-align: left;';
+            // '"발끝이 무거워요" (자신감 하락)' 파싱
+            const match = scenario.situation.match(/^"([^"]+)"\s*(?:\(([^)]+)\))?/);
+            const quoteText = match ? match[1] : scenario.situation;
+            const moodTag = match && match[2] ? match[2] : '면담 요청';
 
-                    const textDiv = document.createElement('div');
-                    textDiv.style.marginBottom = '5px';
-                    textDiv.textContent = opt.text;
+            if (titleEl) titleEl.textContent = player ? player.name : '선수 면담';
+            if (subjectMetaEl) this._renderPlayerMeta(subjectMetaEl, player, moodTag);
 
-                    const descSpan = document.createElement('span');
-                    descSpan.style.cssText = 'font-size: 0.85rem; color: #ffeb3b;';
-                    descSpan.textContent = `(효과: ${opt.desc})`;
+            if (quoteBox) {
+                const quoteMark = document.createElement('span');
+                quoteMark.className = 'event-quote-mark';
+                quoteMark.textContent = '“';
+                const quoteSpan = document.createElement('span');
+                quoteSpan.className = 'event-quote-text';
+                quoteSpan.textContent = quoteText;
+                quoteBox.append(quoteMark, quoteSpan);
+                quoteBox.style.display = 'flex';
+            }
 
-                    btn.append(textDiv, descSpan);
-                    btn.addEventListener('click', () => window.eventManager.handleEventChoice(idx));
-                    optionsContainer.appendChild(btn);
+            if (contentEl) {
+                contentEl.textContent = `비서 보고: ${player ? player.name + ' 선수가' : '선수가'} 요즘 표정이 어두워 감독실로 불렀습니다. 어떻게 답변하시겠습니까?`;
+            }
+
+            if (optionsContainer) {
+                const promptLabel = document.createElement('div');
+                promptLabel.className = 'event-options-label';
+                promptLabel.textContent = '감독의 답변 선택';
+                optionsContainer.appendChild(promptLabel);
+
+                scenario.options.forEach((opt, idx) => {
+                    const chips = [];
+                    if (opt.result.morale !== 0) {
+                        const m = opt.result.morale;
+                        chips.push({ label: `팀 사기 ${m > 0 ? '+' : ''}${m}`, tone: m > 0 ? 'pos' : 'neg' });
+                    }
+                    if (opt.result.rating !== 0) {
+                        const r = opt.result.rating;
+                        chips.push({ label: `능력치 ${r > 0 ? '+' : ''}${r}`, tone: r > 0 ? 'pos' : 'neg' });
+                    }
+                    if (chips.length === 0) {
+                        chips.push({ label: '변동 없음', tone: 'neutral' });
+                    }
+
+                    const cardBtn = this._makeChoiceCard({
+                        indexLabel: String(idx + 1),
+                        title: `"${opt.text}"`,
+                        desc: opt.desc,
+                        chips,
+                        onClick: () => window.eventManager.handleEventChoice(idx)
+                    });
+                    optionsContainer.appendChild(cardBtn);
                 });
-            } else if (eventData.type === 'locker_room') {
-                let effectText = '';
-                if (eventData.event.effect.morale !== 0) effectText += `팀 사기 ${eventData.event.effect.morale > 0 ? '+' : ''}${eventData.event.effect.morale} `;
-                if (eventData.event.effect.rating !== 0) effectText += `능력치 ${eventData.event.effect.rating > 0 ? '+' : ''}${eventData.event.effect.rating} `;
+            }
+        } else if (eventData.type === 'wage_demand') {
+            const player = eventData.player;
+            if (titleEl) titleEl.textContent = player ? player.name : '주급 인상 요구';
+            if (subjectMetaEl) this._renderPlayerMeta(subjectMetaEl, player, '주급 인상 요청');
 
-                const effectBox = document.createElement('div');
-                effectBox.style.cssText = 'margin-bottom: 25px; padding: 15px; background: rgba(46, 204, 113, 0.2); border-radius: 8px; border: 1px solid rgba(46, 204, 113, 0.5); color: #2ecc71; font-weight: bold; font-size: 1.1rem;';
+            if (contentEl) {
+                contentEl.textContent = `${player ? player.name + ' 선수가' : '선수가'} 최근 활약에 걸맞은 대우를 원하며 주급 인상을 요청했습니다. 거절 시 라커룸 분위기가 흔들릴 수 있습니다.`;
+            }
 
-                const descText = document.createTextNode(`[발생 효과] ${eventData.event.desc} `);
-                const br = document.createElement('br');
-                const subSpan = document.createElement('span');
-                subSpan.style.cssText = 'color: #ffd700; font-size: 0.95rem;';
-                subSpan.textContent = `(${effectText.trim()})`;
+            // 주급 비교 카드 & 예산 여유 체크
+            const currentTotal = (typeof calculateTotalWages === 'function')
+                ? calculateTotalWages()
+                : ((typeof gameData !== 'undefined' && gameData.totalWeeklyWage) || 0);
+            const wageBudget = (typeof gameData !== 'undefined' && gameData.wageBudget) ? gameData.wageBudget : 0;
+            const projectedTotal = parseFloat((currentTotal + (eventData.wageDiff || 0)).toFixed(2));
+            const overBudget = wageBudget > 0 && projectedTotal > wageBudget;
 
-                effectBox.append(descText, br, subSpan);
+            if (extraPanel) {
+                const compareWrap = document.createElement('div');
+                compareWrap.className = 'event-wage-compare';
 
-                const confirmBtn = document.createElement('button');
-                confirmBtn.className = 'btn';
-                confirmBtn.style.cssText = 'width: 100%; padding: 15px; font-size: 1.1rem;';
-                confirmBtn.textContent = '확인';
-                confirmBtn.addEventListener('click', () => window.eventManager.closeEventModal());
+                const curBox = document.createElement('div');
+                curBox.className = 'event-wage-col';
+                const curLbl = document.createElement('span');
+                curLbl.className = 'event-wage-label';
+                curLbl.textContent = '현재 주급';
+                const curVal = document.createElement('strong');
+                curVal.className = 'event-wage-value';
+                curVal.textContent = `${eventData.currentWage}억`;
+                curBox.append(curLbl, curVal);
 
-                optionsContainer.append(effectBox, confirmBtn);
-            } else if (eventData.type === 'wage_demand') {
-                const acceptBtn = document.createElement('button');
-                acceptBtn.className = 'btn primary';
-                acceptBtn.style.cssText = 'display: block; width: 100%; margin-bottom: 12px; padding: 15px; font-size: 1.05rem; text-align: left;';
-                const accTitle = document.createElement('div');
-                accTitle.style.marginBottom = '5px';
-                accTitle.textContent = `요구 수락 (${eventData.demandedWage}억원/주로 인상)`;
-                const accDesc = document.createElement('span');
-                accDesc.style.cssText = 'font-size: 0.85rem; color: #ffeb3b;';
-                accDesc.textContent = `(효과: 주급 +${eventData.wageDiff}억원/주, 팀 사기 +3)`;
-                acceptBtn.append(accTitle, accDesc);
-                acceptBtn.addEventListener('click', () => window.eventManager.handleWageDemandChoice(true));
+                const midBox = document.createElement('div');
+                midBox.className = 'event-wage-arrow';
+                const diffPill = document.createElement('span');
+                diffPill.className = 'event-wage-diff';
+                diffPill.textContent = `+${eventData.wageDiff}억/주`;
+                const arrowEl = document.createElement('span');
+                arrowEl.className = 'event-wage-arrow-glyph';
+                const arrIcon = this._makeIcon('arrow_right', 'sm');
+                if (arrIcon) arrowEl.appendChild(arrIcon);
+                else arrowEl.textContent = '→';
+                midBox.append(diffPill, arrowEl);
 
-                const rejectBtn = document.createElement('button');
-                rejectBtn.className = 'btn';
-                rejectBtn.style.cssText = 'display: block; width: 100%; padding: 15px; font-size: 1.05rem; text-align: left;';
-                const rejTitle = document.createElement('div');
-                rejTitle.style.marginBottom = '5px';
-                rejTitle.textContent = `거절 (현재 주급 ${eventData.currentWage}억원/주 유지)`;
-                const rejDesc = document.createElement('span');
-                rejDesc.style.cssText = 'font-size: 0.85rem; color: #f87171;';
-                rejDesc.textContent = '(효과: 주급 동결, 팀 사기 -4)';
-                rejectBtn.append(rejTitle, rejDesc);
-                rejectBtn.addEventListener('click', () => window.eventManager.handleWageDemandChoice(false));
+                const reqBox = document.createElement('div');
+                reqBox.className = 'event-wage-col is-highlight';
+                const reqLbl = document.createElement('span');
+                reqLbl.className = 'event-wage-label';
+                reqLbl.textContent = '요구 주급';
+                const reqVal = document.createElement('strong');
+                reqVal.className = 'event-wage-value';
+                reqVal.textContent = `${eventData.demandedWage}억`;
+                reqBox.append(reqLbl, reqVal);
+
+                compareWrap.append(curBox, midBox, reqBox);
+                extraPanel.appendChild(compareWrap);
+
+                if (wageBudget > 0) {
+                    const budgetBar = document.createElement('div');
+                    budgetBar.className = `event-budget-note${overBudget ? ' is-over' : ''}`;
+                    budgetBar.textContent = overBudget
+                        ? `주급 예산 초과 (수락 시 ${projectedTotal}억 / 한도 ${wageBudget}억)`
+                        : `수락 후 팀 주급: ${projectedTotal}억 / 한도 ${wageBudget}억`;
+                    extraPanel.appendChild(budgetBar);
+                }
+
+                extraPanel.style.display = 'block';
+            }
+
+            if (optionsContainer) {
+                const promptLabel = document.createElement('div');
+                promptLabel.className = 'event-options-label';
+                promptLabel.textContent = '구단 결정';
+                optionsContainer.appendChild(promptLabel);
+
+                const acceptChips = [
+                    { label: `주급 +${eventData.wageDiff}억/주`, tone: 'warn' },
+                    { label: '팀 사기 +3', tone: 'pos' }
+                ];
+                if (overBudget) acceptChips.push({ label: '예산 부족', tone: 'neg' });
+
+                const acceptBtn = this._makeChoiceCard({
+                    indexLabel: '수락',
+                    title: `${eventData.demandedWage}억원/주로 인상`,
+                    desc: '선수의 요구를 수용해 사기를 끌어올립니다.',
+                    chips: acceptChips,
+                    variant: 'accept',
+                    onClick: () => window.eventManager.handleWageDemandChoice(true)
+                });
+
+                const rejectBtn = this._makeChoiceCard({
+                    indexLabel: '거절',
+                    title: `현재 주급(${eventData.currentWage}억원/주) 유지`,
+                    desc: '주급 지출을 방어하지만 팀 분위기가 하락합니다.',
+                    chips: [
+                        { label: '주급 동결', tone: 'neutral' },
+                        { label: '팀 사기 -4', tone: 'neg' }
+                    ],
+                    variant: 'reject',
+                    onClick: () => window.eventManager.handleWageDemandChoice(false)
+                });
 
                 optionsContainer.append(acceptBtn, rejectBtn);
+            }
+        } else if (eventData.type === 'locker_room') {
+            const ev = eventData.event;
+            const player = eventData.player;
+
+            // '제목: 본문' 형태 분리
+            const colonIdx = ev.text.indexOf(':');
+            const headline = colonIdx > -1 ? ev.text.slice(0, colonIdx).trim() : '라커룸 소식';
+            const bodyText = colonIdx > -1 ? ev.text.slice(colonIdx + 1).trim() : ev.text;
+
+            if (player) {
+                if (titleEl) titleEl.textContent = player.name;
+                if (subjectMetaEl) this._renderPlayerMeta(subjectMetaEl, player, headline);
+                if (contentEl) contentEl.textContent = `${player.name} 선수와 관련해 소식이 전해졌습니다. ${bodyText}`;
+            } else {
+                if (titleEl) titleEl.textContent = headline;
+                if (subjectMetaEl) this._renderPlayerMeta(subjectMetaEl, null, '선수단 전체 영향');
+                if (contentEl) contentEl.textContent = bodyText;
+            }
+
+            if (extraPanel) {
+                const impactCard = document.createElement('div');
+                impactCard.className = `event-impact-card${visualType === 'locker_negative' ? ' is-neg' : ' is-pos'}`;
+
+                const impactTop = document.createElement('div');
+                impactTop.className = 'event-impact-label';
+                impactTop.textContent = '발생 효과';
+
+                const impactDesc = document.createElement('div');
+                impactDesc.className = 'event-impact-desc';
+                impactDesc.textContent = ev.desc;
+
+                const chipRow = document.createElement('div');
+                chipRow.className = 'event-chip-row';
+                if (ev.effect.morale !== 0) {
+                    const m = ev.effect.morale;
+                    chipRow.appendChild(this._makeStatChip(`팀 사기 ${m > 0 ? '+' : ''}${m}`, m > 0 ? 'pos' : 'neg'));
+                }
+                if (ev.effect.rating !== 0) {
+                    const r = ev.effect.rating;
+                    chipRow.appendChild(this._makeStatChip(`${player ? player.name + ' ' : ''}능력치 ${r > 0 ? '+' : ''}${r}`, r > 0 ? 'pos' : 'neg'));
+                }
+
+                impactCard.append(impactTop, impactDesc, chipRow);
+                extraPanel.appendChild(impactCard);
+                extraPanel.style.display = 'block';
+            }
+
+            if (optionsContainer) {
+                const confirmBtn = document.createElement('button');
+                confirmBtn.type = 'button';
+                confirmBtn.className = 'event-confirm-btn';
+                confirmBtn.textContent = '확인하고 계속하기';
+                confirmBtn.addEventListener('click', () => window.eventManager.closeEventModal());
+                optionsContainer.appendChild(confirmBtn);
             }
         }
 

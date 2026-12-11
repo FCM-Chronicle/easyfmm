@@ -1,5 +1,26 @@
 // visibleMatch.js
 
+// 피치 논리 좌표(0~100)를 실제 흰색 피치 라인 내부(5%~95%) 픽셀 좌표로 정확히 매핑
+function vmPitchToPixel(nx, ny, width, height) {
+    const isPortrait = height > width;
+    const pitchLeft = width * 0.05;
+    const pitchTop = height * 0.05;
+    const pitchW = width * 0.90;
+    const pitchH = height * 0.90;
+    if (isPortrait) {
+        return {
+            px: pitchLeft + (ny / 100) * pitchW,
+            py: pitchTop + (1 - nx / 100) * pitchH,
+            isPortrait: true
+        };
+    }
+    return {
+        px: pitchLeft + (nx / 100) * pitchW,
+        py: pitchTop + (ny / 100) * pitchH,
+        isPortrait: false
+    };
+}
+
 class VisualUnit {
     constructor(id, name, teamType, x, y, color) { // [수정] color 인자 추가
         this.id = id;
@@ -16,8 +37,15 @@ class VisualUnit {
         this.targetX = x;
         this.targetY = y;
 
+        // 진행 방향(라디안) 및 속도
+        this.facing = teamType === 'home' ? 0 : Math.PI;
+        this.targetFacing = this.facing;
+        this.vx = 0;
+        this.vy = 0;
+
         this.hasBall = false;
-        this.skillEffectTimer = 0; // 개인기 효과 타이머
+        this.skillEffectTimer = 0; // 개인기 효과 타이머 (초 단위, 주사율 독립)
+        this.skillEffectDuration = 0.72;
         this.activeSkillId = null; // 현재 진행 중인 개인기 ID
         this.activeSkillName = null; // 현재 진행 중인 개인기 이름
         this.color = color || (teamType === 'home' ? '#e74c3c' : '#3498db'); // [수정] 전달받은 컬러 사용
@@ -26,7 +54,7 @@ class VisualUnit {
     }
 
     // 시간 기반 프레임 보간(alpha: 0~1)으로 틱 간격을 60/120/144FPS에서 균일하고 부드럽게 렌더링
-    update(alpha = 1) {
+    update(alpha = 1, dt = 0.016) {
         const d = Math.hypot(this.targetX - this.prevX, this.targetY - this.prevY);
         if (d > 28) {
             // 킥오프/리셋 등 대규모 좌표 이동 시에는 즉시 스냅
@@ -37,16 +65,22 @@ class VisualUnit {
             this.y = this.prevY + (this.targetY - this.prevY) * alpha;
         }
 
-        // [신규] 공 소유 시 맥동 효과를 위한 타이머 업데이트
+        // 시선/몸 방향 부드럽게 보간
+        let fDiff = this.targetFacing - this.facing;
+        while (fDiff > Math.PI) fDiff -= Math.PI * 2;
+        while (fDiff < -Math.PI) fDiff += Math.PI * 2;
+        this.facing += fDiff * Math.min(1, dt * 14);
+
+        // 공 소유 시 드리블 리듬/맥동 타이머 (초 기반)
         if (this.hasBall) {
-            this.pulse += 0.12;
+            this.pulse += dt * 7.5;
         } else {
             this.pulse = 0;
         }
 
         if (this.skillEffectTimer > 0) {
-            this.skillEffectTimer--;
-            if (this.skillEffectTimer === 0) {
+            this.skillEffectTimer = Math.max(0, this.skillEffectTimer - dt);
+            if (this.skillEffectTimer <= 0) {
                 this.activeSkillId = null;
                 this.activeSkillName = null;
             }
@@ -54,40 +88,46 @@ class VisualUnit {
     }
 
     draw(ctx, width, height) {
-        // 좌표 변환 (0~100 -> 픽셀)
-        const isPortrait = height > width;
-        let px, py;
-        if (isPortrait) {
-            // 세로 모드: 홈팀(X=0)이 아래(Bottom)에서 시작해서 위(Top)로 공격
-            px = (this.y / 100) * width;
-            py = height - (this.x / 100) * height;
-        } else {
-            px = (this.x / 100) * width;
-            py = (this.y / 100) * height;
-        }
+        // 피치 논리 좌표(0~100) -> 실제 흰색 라인 내부(5%~95%) 픽셀 변환
+        const mapped = vmPitchToPixel(this.x, this.y, width, height);
+        const isPortrait = mapped.isPortrait;
+        let px = mapped.px;
+        let py = mapped.py;
         const scale = Math.min(width, height);
         let r = Math.max(4, scale * 0.015);
         let rotation = 0;
 
-        // [신규] 개인기별 특수 모션 계산
+        // 화면 좌표계 기준 선수의 바라보는 각도
+        const screenFacing = isPortrait ? (this.facing - Math.PI / 2) : this.facing;
+
+        // [신규] 개인기별 특수 모션 계산 (가로/세로 모드 모두 정확히 대응)
         if (this.skillEffectTimer > 0 && this.activeSkillId) {
-            const progress = 1 - (this.skillEffectTimer / 45); // 0.0 ~ 1.0
+            const dur = this.skillEffectDuration || 0.72;
+            const progress = Math.max(0, Math.min(1, 1 - (this.skillEffectTimer / dur)));
+            const fwdSign = this.teamType === 'home' ? 1 : -1;
+            const applyLocalOffset = (fwdOff, sideOff) => {
+                if (isPortrait) {
+                    px += sideOff;
+                    py -= fwdOff * fwdSign;
+                } else {
+                    px += fwdOff * fwdSign;
+                    py += sideOff;
+                }
+            };
             
             ctx.save();
             ctx.shadowBlur = 15;
-            ctx.shadowColor = this.activeSkillId === 'TACKLE' ? "#ff3333" : "#f1c40f"; // 태클은 붉은색 강렬한 이펙트, 개인기는 황금색
+            ctx.shadowColor = this.activeSkillId === 'TACKLE' ? "#ff3333" : "#f1c40f";
             r *= (this.activeSkillId === 'TACKLE' ? 1.1 : 1.2);
 
             switch(this.activeSkillId) {
                 case 'TACKLE':
-                    // 좌표 강제 오프셋(순간이동 착시) 없이 제자리에서 태클 임팩트만 강조
                     r *= (1 + Math.sin(progress * Math.PI) * 0.18);
                     break;
                 case 'MARSEILLE_TURN':
                 case 'ROULETTE':
                 case 'BERBATOV_SPIN':
                 case 'MCGEADY_SPIN':
-                    // 한 바퀴 회전 스핀 동작
                     rotation = progress * Math.PI * 2;
                     break;
                 case 'ELASTICO':
@@ -95,38 +135,31 @@ class VisualUnit {
                 case 'STEP_OVER':
                 case 'STEPOVER':
                 case 'BODY_FEINT':
-                    // 좌우로 빠르게 흔드는 페인팅 (지그재그)
-                    px += Math.sin(progress * Math.PI * 4) * (r * 1.4);
+                    applyLocalOffset(0, Math.sin(progress * Math.PI * 4) * (r * 1.4));
                     break;
                 case 'LA_CROQUETA':
                 case 'RONALDO_CHOP':
                 case 'HEEL_CHOP':
                 case 'BALL_ROLL': {
-                    // 옆으로 꺾은 뒤 전방 돌파 (사이드 스텝/촙)
                     const sideStep = (progress < 0.5) ? (progress * 2) * (r * 1.8) : (r * 1.8);
                     const forwardStep = (progress >= 0.5) ? ((progress - 0.5) * 2) * (r * 1.8) : 0;
-                    py += sideStep;
-                    px += (this.teamType === 'home' ? forwardStep : -forwardStep);
+                    applyLocalOffset(forwardStep, sideStep);
                     break;
                 }
                 case 'CRUYFF_TURN':
                 case 'DRAG_BACK':
                 case 'RABONA_FAKE': {
-                    // 뒤로 접고 순간 방향 전환
                     const backPull = Math.sin(progress * Math.PI) * (r * 1.6);
-                    px += (this.teamType === 'home' ? -backPull : backPull);
-                    py += Math.sin(progress * Math.PI * 2) * (r * 1.1);
+                    applyLocalOffset(-backPull, Math.sin(progress * Math.PI * 2) * (r * 1.1));
                     break;
                 }
                 case 'RAINBOW_FLICK':
                 case 'SOMBRERO_FLICK':
                 case 'NUTMEG':
-                    // 공을 띄우거나 가랑이 사이 돌파 시 도약/번쩍임 강조
                     r *= (1 + Math.sin(progress * Math.PI) * 0.35);
                     ctx.shadowColor = '#38bdf8';
                     break;
                 default:
-                    // 기타 기술은 진동 효과
                     px += (Math.random() - 0.5) * 5;
                     py += (Math.random() - 0.5) * 5;
             }
@@ -158,12 +191,23 @@ class VisualUnit {
             ctx.fill();
         }
 
-        // [추가] 시인성을 위한 테두리 (흰색 유니폼 등을 위해)
+        // [추가] 시인성을 위한 테두리 + 선수 시선/진행 방향 포인터 (바둑돌 느낌 탈피)
         ctx.beginPath(); 
-        ctx.arc(0, 0, r, 0, Math.PI * 2); // px, py 대신 0, 0 사용
-        ctx.strokeStyle = 'rgba(0,0,0,0.3)';
+        ctx.arc(0, 0, r, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(0,0,0,0.35)';
         ctx.lineWidth = 1;
         ctx.stroke();
+
+        ctx.save();
+        ctx.rotate(screenFacing - rotation);
+        ctx.beginPath();
+        ctx.moveTo(r + 3.2, 0);
+        ctx.lineTo(r - 1.0, -r * 0.42);
+        ctx.lineTo(r - 1.0, r * 0.42);
+        ctx.closePath();
+        ctx.fillStyle = this.hasBall ? '#fde047' : 'rgba(255, 255, 255, 0.85)';
+        ctx.fill();
+        ctx.restore();
         
         // [수정] 공을 가진 선수 강조 효과 강화 (Pulsing Halo + Neon Glow)
         if (this.hasBall) {
@@ -251,9 +295,10 @@ class VisualUnit {
         }
     }
 
-    // [신규] 개인기 시각 효과 트리거
+    // [신규] 개인기 시각 효과 트리거 (초 단위 타이머)
     triggerSkillEffect(skillId, skillName = null) {
-        this.skillEffectTimer = 45; // 약 0.7초 유지
+        this.skillEffectDuration = 0.72;
+        this.skillEffectTimer = 0.72; // 약 0.72초 유지 (주사율 무관)
         this.activeSkillId = skillId;
         this.activeSkillName = skillName;
     }
@@ -271,12 +316,15 @@ class VisualBall {
         this.trail = []; // 고속 이동 잔상
     }
     update(units, alpha = 1) {
-        // 드리블 시 볼 캐리어 발밑에 100% 동기화
+        // 드리블 시 볼 캐리어 정중앙이 아니라 진행 방향(facing) 발앞에 리듬감 있게 배치
         if (this.state === 1 && units) {
             const carrier = Object.values(units).find(u => u.hasBall);
             if (carrier) {
-                this.x = carrier.x;
-                this.y = carrier.y;
+                const ang = Number.isFinite(carrier.facing) ? carrier.facing : (carrier.teamType === 'home' ? 0 : Math.PI);
+                const spd = Math.hypot(carrier.vx || 0, carrier.vy || 0);
+                const touchOffset = 1.25 + Math.min(0.65, spd * 0.35) + Math.sin(carrier.pulse * 1.4) * 0.22;
+                this.x = Math.max(0.5, Math.min(99.5, carrier.x + Math.cos(ang) * touchOffset));
+                this.y = Math.max(0.5, Math.min(99.5, carrier.y + Math.sin(ang) * touchOffset));
                 this.z = 0;
                 this.trail.length = 0;
                 return;
@@ -295,7 +343,7 @@ class VisualBall {
         this.y = this.prevY + (this.targetY - this.prevY) * alpha;
         this.z = this.prevZ + (this.targetZ - this.prevZ) * alpha;
 
-        if (this.state === 2) {
+        if (this.state === 2 || (this.state === 0 && d > 1.2)) {
             this.trail.push({ x: this.x, y: this.y, z: this.z });
             if (this.trail.length > 7) this.trail.shift();
         } else if (this.trail.length > 0) {
@@ -303,10 +351,7 @@ class VisualBall {
         }
     }
     draw(ctx, width, height) {
-        const isPortrait = height > width;
-        const toPx = (nx, ny) => isPortrait
-            ? { px: (ny / 100) * width, py: height - (nx / 100) * height }
-            : { px: (nx / 100) * width, py: (ny / 100) * height };
+        const toPx = (nx, ny) => vmPitchToPixel(nx, ny, width, height);
 
         const { px, py } = toPx(this.x, this.y);
         const scale = Math.min(width, height);
@@ -639,7 +684,7 @@ class MatchVisualizer {
         }
         this.lastSyncTime = now;
 
-        // 1) 선수 위치 업데이트 (현재 렌더 위치를 prev로 저장해 끊김 없는 연속 보간)
+        // 1) 선수 위치 및 시선/속도 업데이트 (현재 렌더 위치를 prev로 저장해 끊김 없는 연속 보간)
         snapshot.players.forEach(pData => {
             const unit = this.units[pData.id];
             if (unit) {
@@ -648,6 +693,15 @@ class MatchVisualizer {
                 unit.targetX = pData.x;
                 unit.targetY = pData.y;
                 unit.hasBall = pData.hasBall;
+                if (Number.isFinite(pData.vx)) unit.vx = pData.vx;
+                if (Number.isFinite(pData.vy)) unit.vy = pData.vy;
+                if (Number.isFinite(pData.facing)) {
+                    unit.targetFacing = pData.facing;
+                } else {
+                    const mdx = pData.x - unit.prevX;
+                    const mdy = pData.y - unit.prevY;
+                    if (Math.hypot(mdx, mdy) > 0.15) unit.targetFacing = Math.atan2(mdy, mdx);
+                }
                 if (pData.stamina !== undefined) unit.stamina = pData.stamina;
             }
         });
@@ -742,7 +796,7 @@ class MatchVisualizer {
 
         // 시간 기반 보간 업데이트 & 그리기
         Object.values(this.units).forEach(u => {
-            u.update(alpha);
+            u.update(alpha, dt);
             u.draw(this.ctx, this.width, this.height);
         });
         this.ball.update(this.units, alpha);

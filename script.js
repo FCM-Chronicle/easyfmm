@@ -3122,6 +3122,12 @@ function updateDisplay() {
     updateFinanceDisplay();
 
     if (gameData.currentOpponent) {
+        const homeTeamKey = gameData.isHomeGame ? gameData.selectedTeam : gameData.currentOpponent;
+        const matchInfoEl = document.querySelector('#match .match-info');
+        if (matchInfoEl && typeof getTeamBgCssValue === 'function') {
+            matchInfoEl.style.setProperty('--match-bg-image', getTeamBgCssValue(homeTeamKey));
+        }
+
         const oppEl = document.getElementById('opponentName');
         if (oppEl) {
             oppEl.replaceChildren(
@@ -4582,12 +4588,98 @@ window.onclick = function (event) {
 }
 
 // 팀 테마 적용 함수
+function getTeamBgCandidates(teamKey) {
+    const candidates = [];
+    if (teamKey) {
+        candidates.push(`assets/bg/${teamKey}.png`);
+        if (typeof allTeams !== 'undefined' && allTeams[teamKey] && allTeams[teamKey].displayName) {
+            const disp = allTeams[teamKey].displayName;
+            if (disp !== teamKey) candidates.push(`assets/bg/${disp}.png`);
+            const underscored = disp.replace(/\s+/g, '_');
+            if (underscored !== teamKey && underscored !== disp) {
+                candidates.push(`assets/bg/${underscored}.png`);
+            }
+        }
+    }
+    candidates.push('assets/bg/basic.png');
+    return [...new Set(candidates)];
+}
+
+function getTeamBgCssValue(teamKey) {
+    return getTeamBgCandidates(teamKey)
+        .map(path => `url("${encodeURI(path)}")`)
+        .join(', ');
+}
+
+function getCurrentMatchCompetitionInfo() {
+    const leagueId = (typeof allTeams !== 'undefined' && gameData.selectedTeam && allTeams[gameData.selectedTeam]?.leagueId)
+        ? allTeams[gameData.selectedTeam].leagueId
+        : (typeof LeagueManager !== 'undefined' && LeagueManager.getLeagueIdByNumber
+            ? LeagueManager.getLeagueIdByNumber(gameData.currentLeague)
+            : 'premier_league');
+
+    if (gameData.isUCLMatch) {
+        return { label: 'UEFA 챔피언스리그', logo: 'assets/cup_logos/ucl.png' };
+    }
+    if (gameData.isFACupMatch) {
+        const faLogo = (typeof cupCompetitionManager !== 'undefined' && cupCompetitionManager.getUserFACupConfig)
+            ? cupCompetitionManager.getUserFACupConfig().logo
+            : 'assets/cup_logos/fa_cup.png';
+        const faName = (typeof cupCompetitionManager !== 'undefined' && cupCompetitionManager.getUserFACupConfig)
+            ? cupCompetitionManager.getUserFACupConfig().name
+            : 'FA컵';
+        return { label: faName, logo: faLogo || 'assets/cup_logos/fa_cup.png' };
+    }
+    const leagueName = (typeof LeagueManager !== 'undefined' && LeagueManager.leagues && LeagueManager.leagues[leagueId])
+        ? LeagueManager.leagues[leagueId].name
+        : `${gameData.currentLeague || 1}부 리그`;
+    return {
+        label: `${leagueName} · R${gameData.currentRound || 1}`,
+        logo: `assets/league_logos/${leagueId}.png`
+    };
+}
+
+function getSponsorAdLogoPath(sponsorName) {
+    if (!sponsorName) return null;
+    const map = {
+        '푸마': 'assets/ad/puma.webp',
+        '아디다스': 'assets/ad/adidas.webp',
+        '현대': 'assets/ad/hyundai.webp',
+        '현대자동차': 'assets/ad/hyundai.webp',
+        '마이크로소프트': 'assets/ad/microsoft.webp',
+        '버드와이저': 'assets/ad/budweiser.webp',
+        '페덱스': 'assets/ad/fedex.webp',
+        '한국타이어': 'assets/ad/hankooktire.webp',
+        '바클레이즈': 'assets/ad/barclays.webp',
+        '기네스': 'assets/ad/guiness.webp',
+        '데카트론': 'assets/ad/decathlon.webp',
+        '보다폰': 'assets/ad/vodafone.webp'
+    };
+    if (map[sponsorName]) return map[sponsorName];
+    const lowered = sponsorName.toLowerCase();
+    for (const [k, v] of Object.entries(map)) {
+        if (lowered.includes(k.toLowerCase())) return v;
+    }
+    return null;
+}
+
+window.getTeamBgCandidates = getTeamBgCandidates;
+window.getTeamBgCssValue = getTeamBgCssValue;
+
 function applyTeamTheme(teamKey) {
     // 기존 팀 클래스 제거
     document.body.className = document.body.className.replace(/team-\w+/g, '');
 
     // 새로운 팀 클래스 추가
     document.body.classList.add(`team-${teamKey}`);
+
+    // 로비 & 헤더에 구단 배경 애셋 적용
+    const bgCss = getTeamBgCssValue(teamKey);
+    const lobbyEl = document.getElementById('lobby');
+    if (lobbyEl) {
+        lobbyEl.style.setProperty('--lobby-bg-image', bgCss);
+    }
+    document.documentElement.style.setProperty('--active-team-bg', bgCss);
 }
 
 // 아니진짜왜안되지
@@ -6188,38 +6280,136 @@ function renderDashboard() {
     const container = document.getElementById('dashboard-container');
     if (!container) return; // 안전 장치
 
-    // 1. 다음 경기 카드
-    const nextMatchCard = createDashboardCard('다음 경기', 'match', () => {
-        const opponentName = gameData.currentOpponent ? (teamNames[gameData.currentOpponent] || gameData.currentOpponent) : '미정';
-        const wrapper = document.createElement('div');
-        wrapper.style.textAlign = 'center';
-
-        const vsDiv = document.createElement('div');
-        vsDiv.style.fontSize = '1.5rem';
-        vsDiv.style.fontWeight = 'bold';
-        vsDiv.style.marginBottom = '10px';
-        vsDiv.append(document.createTextNode('VS '));
-        if (gameData.currentOpponent) {
-            vsDiv.appendChild(createTeamLogoElement(gameData.currentOpponent));
-            vsDiv.append(document.createTextNode(' '));
+    // 로비 배경이 비어있을 경우 현재 선택된 팀으로 보정
+    if (gameData.selectedTeam) {
+        const lobbyEl = document.getElementById('lobby');
+        if (lobbyEl && !lobbyEl.style.getPropertyValue('--lobby-bg-image')) {
+            lobbyEl.style.setProperty('--lobby-bg-image', getTeamBgCssValue(gameData.selectedTeam));
         }
-        vsDiv.append(document.createTextNode(opponentName));
-        wrapper.appendChild(vsDiv);
+    }
 
-        const typeDiv = document.createElement('div');
-        typeDiv.style.color = '#94A3B8';
-        typeDiv.textContent = gameData.isHomeGame ? '홈 경기' : '원정 경기';
-        wrapper.appendChild(typeDiv);
+    // 1. 매치데이 히어로 배너 (홈팀 배경 + 대회 로고 + 양 팀 로고/유니폼 + 바로 시작 버튼)
+    const nextMatchCard = document.createElement('div');
+    nextMatchCard.className = 'dashboard-card dashboard-hero-match';
+    nextMatchCard.id = 'dashboard-match';
+    nextMatchCard.onclick = () => showTab('match');
 
-        const readyDiv = document.createElement('div');
-        readyDiv.style.marginTop = '15px';
-        readyDiv.style.color = '#A3E635';
-        readyDiv.style.fontWeight = 'bold';
-        readyDiv.textContent = '킥오프 준비 완료';
-        wrapper.appendChild(readyDiv);
+    const myTeamKey = gameData.selectedTeam;
+    const oppTeamKey = gameData.currentOpponent;
+    const homeTeamKey = gameData.isHomeGame ? myTeamKey : oppTeamKey;
+    const awayTeamKey = gameData.isHomeGame ? oppTeamKey : myTeamKey;
+    const homeName = homeTeamKey ? (teamNames[homeTeamKey] || homeTeamKey) : '미정';
+    const awayName = awayTeamKey ? (teamNames[awayTeamKey] || awayTeamKey) : '미정';
 
-        return wrapper;
-    });
+    if (homeTeamKey) {
+        nextMatchCard.style.setProperty('--hero-match-bg', getTeamBgCssValue(homeTeamKey));
+    }
+
+    const compInfo = getCurrentMatchCompetitionInfo();
+    const homeStadium = (typeof stadiumSystem !== 'undefined' && homeTeamKey)
+        ? stadiumSystem.getStadiumInfo(homeTeamKey)
+        : null;
+
+    const heroTop = document.createElement('div');
+    heroTop.className = 'hero-match-top';
+
+    const compBadge = document.createElement('div');
+    compBadge.className = 'hero-match-comp';
+    if (compInfo.logo) {
+        const compLogoImg = document.createElement('img');
+        compLogoImg.src = compInfo.logo;
+        compLogoImg.alt = compInfo.label;
+        compLogoImg.onerror = function () { this.style.display = 'none'; };
+        compBadge.appendChild(compLogoImg);
+    }
+    const compLabel = document.createElement('span');
+    compLabel.textContent = compInfo.label;
+    compBadge.appendChild(compLabel);
+
+    const venueBadge = document.createElement('div');
+    venueBadge.className = `hero-match-venue ${gameData.isHomeGame ? 'is-home' : 'is-away'}`;
+    const homeAwayText = gameData.isHomeGame ? 'HOME' : 'AWAY';
+    venueBadge.textContent = homeStadium
+        ? `${homeAwayText} · ${homeStadium.name}`
+        : `${homeAwayText} MATCH`;
+
+    heroTop.append(compBadge, venueBadge);
+
+    const heroMain = document.createElement('div');
+    heroMain.className = 'hero-match-main';
+
+    const buildHeroSide = (tKey, tName, kitType, isUser) => {
+        const side = document.createElement('div');
+        side.className = `hero-team-side ${isUser ? 'is-user' : ''}`;
+
+        const visuals = document.createElement('div');
+        visuals.className = 'hero-team-visuals';
+
+        if (tKey) {
+            const logoEl = createTeamLogoElement(tKey);
+            logoEl.classList.add('hero-team-logo');
+            visuals.appendChild(logoEl);
+
+            if (typeof setTeamKitImage === 'function') {
+                const kitImg = document.createElement('img');
+                kitImg.className = 'hero-team-kit';
+                kitImg.alt = `${tName} 유니폼`;
+                setTeamKitImage(kitImg, tKey, kitType);
+                visuals.appendChild(kitImg);
+            }
+        }
+
+        const nameEl = document.createElement('div');
+        nameEl.className = 'hero-team-name';
+        nameEl.textContent = tName;
+
+        side.append(visuals, nameEl);
+        return side;
+    };
+
+    const homeSide = buildHeroSide(homeTeamKey, homeName, 0, gameData.isHomeGame);
+    const awaySide = buildHeroSide(awayTeamKey, awayName, 1, !gameData.isHomeGame);
+
+    const vsBox = document.createElement('div');
+    vsBox.className = 'hero-vs-badge';
+    vsBox.textContent = 'VS';
+
+    const matchupRow = document.createElement('div');
+    matchupRow.className = 'hero-matchup-row';
+    matchupRow.append(homeSide, vsBox, awaySide);
+
+    const heroActions = document.createElement('div');
+    heroActions.className = 'hero-match-actions';
+
+    const quickPlayBtn = document.createElement('button');
+    quickPlayBtn.type = 'button';
+    quickPlayBtn.className = 'btn primary hero-play-btn';
+    quickPlayBtn.textContent = oppTeamKey ? '경기 시작' : '일정 확인';
+    quickPlayBtn.onclick = (e) => {
+        e.stopPropagation();
+        if (oppTeamKey) {
+            const realStartBtn = document.getElementById('startMatchBtn');
+            if (realStartBtn) {
+                showTab('match');
+                realStartBtn.click();
+                return;
+            }
+        }
+        showTab('match');
+    };
+
+    const quickTacticBtn = document.createElement('button');
+    quickTacticBtn.type = 'button';
+    quickTacticBtn.className = 'btn hero-tactic-btn';
+    quickTacticBtn.textContent = '전술 · 선발 점검';
+    quickTacticBtn.onclick = (e) => {
+        e.stopPropagation();
+        showTab('tactics');
+    };
+
+    heroActions.append(quickPlayBtn, quickTacticBtn);
+    heroMain.append(matchupRow, heroActions);
+    nextMatchCard.append(heroTop, heroMain);
 
     // 2. 리그 순위 카드
     const leagueCard = createDashboardCard('리그 순위', 'league', () => {
@@ -6528,32 +6718,43 @@ function renderDashboard() {
         return wrapper;
     });
 
-    // [추가] 스폰서 카드
+    // [추가] 스폰서 카드 (ad 애셋 연동)
     const sponsorCard = createDashboardCard('스폰서', 'sponsor', () => {
         const sponsorName = gameData.currentSponsor ? gameData.currentSponsor.name : '계약 없음';
         const remainingMatches = gameData.sponsorRemainingMatches || 0;
+        const adLogoPath = gameData.currentSponsor ? getSponsorAdLogoPath(sponsorName) : null;
 
         const wrapper = document.createElement('div');
         wrapper.style.textAlign = 'center';
         wrapper.style.display = 'flex';
         wrapper.style.flexDirection = 'column';
         wrapper.style.justifyContent = 'center';
+        wrapper.style.alignItems = 'center';
         wrapper.style.height = '100%';
 
+        if (adLogoPath) {
+            const adImg = document.createElement('img');
+            adImg.src = adLogoPath;
+            adImg.alt = sponsorName;
+            adImg.className = 'dashboard-sponsor-logo';
+            adImg.onerror = function () { this.style.display = 'none'; };
+            wrapper.appendChild(adImg);
+        }
+
         const titleDiv = document.createElement('div');
-        titleDiv.style.fontSize = '0.9rem';
+        titleDiv.style.fontSize = '0.85rem';
         titleDiv.style.color = '#94A3B8';
         titleDiv.textContent = '현재 스폰서';
 
         const nameDiv = document.createElement('div');
-        nameDiv.style.fontSize = '1.5rem';
+        nameDiv.style.fontSize = '1.35rem';
         nameDiv.style.fontWeight = 'bold';
         nameDiv.style.color = '#A3E635';
-        nameDiv.style.margin = '10px 0';
+        nameDiv.style.margin = '6px 0';
         nameDiv.textContent = sponsorName;
 
         const subDiv = document.createElement('div');
-        subDiv.style.fontSize = '0.9rem';
+        subDiv.style.fontSize = '0.85rem';
         subDiv.textContent = gameData.currentSponsor ? `남은 계약: ${remainingMatches}경기` : '새로운 계약을 찾아보세요';
 
         wrapper.append(titleDiv, nameDiv, subDiv);
@@ -6645,7 +6846,7 @@ function renderDashboard() {
         return wrapper;
     });
 
-    // [신규] 스타디움 카드
+    // [신규] 스타디움 카드 (구단 경기장 배경 연동)
     const stadiumCard = createDashboardCard('홈 스타디움', 'stadium', () => {
         const stadium = (typeof stadiumSystem !== 'undefined') ? stadiumSystem.getUserStadium() : null;
         const wrapper = document.createElement('div');
@@ -6677,6 +6878,10 @@ function renderDashboard() {
         wrapper.append(nameDiv, capDiv, tipDiv);
         return wrapper;
     });
+    if (gameData.selectedTeam) {
+        stadiumCard.classList.add('dashboard-stadium-photo');
+        stadiumCard.style.setProperty('--stadium-card-bg', getTeamBgCssValue(gameData.selectedTeam));
+    }
     stadiumCard.onclick = () => {
         if (typeof stadiumSystem !== 'undefined') {
             stadiumSystem.openModal();

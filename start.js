@@ -54,6 +54,12 @@ function renderTeamSelectionUI() {
     const teamData = allTeams[currentTeamKey];
     const teamName = teamNames[currentTeamKey] || currentTeamKey;
 
+    // 팀 선택 화면 풀스크린 배경에 구단 경기장/배경 애셋 적용
+    const tsScreenEl = document.getElementById('teamSelection');
+    if (tsScreenEl && typeof getTeamBgCssValue === 'function') {
+        tsScreenEl.style.setProperty('--ts-bg-image', getTeamBgCssValue(currentTeamKey));
+    }
+
     // 0. 리그 표시 업데이트
     const leagueNameEl = document.getElementById('ts-league-name');
     if (leagueNameEl) {

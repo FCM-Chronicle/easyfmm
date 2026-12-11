@@ -182,6 +182,7 @@ const DeepTacticManager = {
 class SimBall {
     constructor() {
         this.x = 50; this.y = 50; this.z = 0;
+        this.vz = 0;
         this.state = BallState.DEAD;
         this.owner = null;
         this.intendedReceiver = null;
@@ -189,6 +190,7 @@ class SimBall {
         this.targetPos = { x: 50, y: 50 };
         this.velocity = { x: 0, y: 0 };
         this._flightOrigin = { x: 50, y: 50 };
+        this._flightDir = { x: 1, y: 0 };
     }
 }
 
@@ -209,6 +211,9 @@ class SimPlayer {
         this.skillMoves = data.skillMoves !== undefined ? data.skillMoves : 3;
         this.x = 0; this.y = 0;
         this.vx = 0; this.vy = 0;
+        this.facing = teamId === 'home' ? 0 : Math.PI;
+        this._holdTicks = 0;
+        this._sprintLoad = 0;
         this.baseX = 0; this.baseY = 0;
         this.slotY = 0; // New: assigned vertical slot (for MF Y spread fix!)
         this.stamina = data.condition !== undefined ? data.condition : 100;
@@ -1192,8 +1197,8 @@ class RealSoccerEngine {
     }
 
     consumeStamina() {
-        // 분당 소모량: 90분 풀타임 기준 MF ~37, FW ~33, DF ~26 소모되어 연속 출전 시 로테이션 필요
-        const rates = { FW: 0.37, MF: 0.41, DF: 0.29, GK: 0.08 };
+        // 분당 소모량 (기존 대비 약 2/3 수준으로 완화: 90분 풀타임 기준 MF ~26, FW ~23, DF ~18 소모)
+        const rates = { FW: 0.24, MF: 0.27, DF: 0.19, GK: 0.05 };
         this.players.forEach(p => {
             const tSet = (this.tacticSettings && this.tacticSettings[p.teamId]) || {};
             const live = (this.liveDirectives && this.liveDirectives[p.teamId]) || {};
@@ -1214,8 +1219,10 @@ class RealSoccerEngine {
                     styleMult += htEffect.staminaDelta;
                 }
             }
-            const r = (rates[p.position] || 0.30) * Math.max(0.65, styleMult);
-            p.stamina = Math.max(0, p.stamina - r * (0.8 + Math.random() * 0.4));
+            const r = (rates[p.position] || 0.20) * Math.max(0.65, styleMult);
+            const sprintExtra = Math.min(0.09, (p._sprintLoad || 0) * 0.045);
+            p._sprintLoad = 0;
+            p.stamina = Math.max(0, p.stamina - (r * (0.85 + Math.random() * 0.3) + sprintExtra));
         });
     }
 
@@ -1466,13 +1473,65 @@ class RealSoccerEngine {
             }
         }
 
-        // 2) LOOSE BALL PICKUP (경합 시 피지컬·스피드 반영)
+        // 2) LOOSE BALL PHYSICS (실제 잔디 마찰 감속 + 바운드 + 아웃오브바운즈 판정 + 현실적 픽업 반경)
         if (this.ball.state === BallState.LOOSE) {
+            if (this.ball.velocity) {
+                this.ball.x += this.ball.velocity.x;
+                this.ball.y += this.ball.velocity.y;
+                const friction = this.ball.z > 0.1 ? 0.96 : 0.85;
+                this.ball.velocity.x *= friction;
+                this.ball.velocity.y *= friction;
+                if (Math.hypot(this.ball.velocity.x, this.ball.velocity.y) < 0.05) {
+                    this.ball.velocity.x = 0;
+                    this.ball.velocity.y = 0;
+                }
+            }
+            if (this.ball.z > 0 || (this.ball.vz && Math.abs(this.ball.vz) > 0.01)) {
+                this.ball.z += (this.ball.vz || 0);
+                this.ball.vz = (this.ball.vz || 0) - 0.42;
+                if (this.ball.z <= 0) {
+                    this.ball.z = 0;
+                    this.ball.vz = Math.abs(this.ball.vz) > 0.55 ? -this.ball.vz * 0.46 : 0;
+                }
+            }
+            // 실제 터치라인/골라인 아웃오브바운즈 판정
+            if (this.ball.y <= 0.4 || this.ball.y >= 99.6) {
+                const opp = (this.ball.lastOwner && this.ball.lastOwner.teamId === 'home') ? 'away' : 'home';
+                this.ball.velocity.x = 0; this.ball.velocity.y = 0; this.ball.z = 0; this.ball.vz = 0;
+                this._startSetPiece('throwin', opp, clamp(this.ball.x, 4, 96), this.ball.y < 50 ? 1.2 : 98.8);
+                return this.getSnapshot();
+            }
+            if (this.ball.x <= 0.4 || this.ball.x >= 99.6) {
+                const isLeftLine = this.ball.x <= 0.4;
+                const lastWasHome = this.ball.lastOwner ? (this.ball.lastOwner.teamId === 'home') : !isLeftLine;
+                this.ball.velocity.x = 0; this.ball.velocity.y = 0; this.ball.z = 0; this.ball.vz = 0;
+                if (isLeftLine) {
+                    // 왼쪽(홈 골라인) 아웃: 홈이 마지막 터치면 어웨이 코너킥, 어웨이면 홈 골킥
+                    if (lastWasHome) {
+                        this._startSetPiece('corner', 'away', 1.2, this.ball.y < 50 ? 1.2 : 98.8);
+                    } else {
+                        this._startSetPiece('goalkick', 'home', 5.5, 50);
+                    }
+                } else {
+                    // 오른쪽(어웨이 골라인) 아웃: 어웨이가 마지막 터치면 홈 코너킥, 홈이면 어웨이 골킥
+                    if (!lastWasHome) {
+                        this._startSetPiece('corner', 'home', 98.8, this.ball.y < 50 ? 1.2 : 98.8);
+                    } else {
+                        this._startSetPiece('goalkick', 'away', 94.5, 50);
+                    }
+                }
+                return this.getSnapshot();
+            }
+
             const contenders = [];
-            this.players.forEach(p => {
-                const d = Math.hypot(p.x - this.ball.x, p.y - this.ball.y);
-                if (d < 3.4) contenders.push({ p, d });
-            });
+            const ballSpd = this.ball.velocity ? Math.hypot(this.ball.velocity.x, this.ball.velocity.y) : 0;
+            const pickupRadius = this.ball.z > 2.2 ? 0 : (ballSpd > 1.8 ? 2.2 : 2.6);
+            if (pickupRadius > 0) {
+                this.players.forEach(p => {
+                    const d = Math.hypot(p.x - this.ball.x, p.y - this.ball.y);
+                    if (d < pickupRadius) contenders.push({ p, d });
+                });
+            }
             if (contenders.length > 0) {
                 contenders.sort((a, b) => {
                     const scoreA = a.d - (this.getEffectiveStat(a.p, 'physical') - 70) * 0.035 - (this.getEffectiveStat(a.p, 'speed') - 70) * 0.02;
@@ -1484,6 +1543,8 @@ class RealSoccerEngine {
                 this.ball.state = BallState.CONTROLLED;
                 this.ball.owner = nearest;
                 this.ball.intendedReceiver = null;
+                this.ball.velocity.x = 0; this.ball.velocity.y = 0; this.ball.z = 0; this.ball.vz = 0;
+                nearest._holdTicks = 0;
                 this.ball.x = nearest.x; this.ball.y = nearest.y;
                 if (prevTeam !== nearest.teamId) {
                     this._triggerTurnover(nearest.teamId);
@@ -1494,9 +1555,22 @@ class RealSoccerEngine {
         // 3)  V3 POSSESSION + PHASE TICK (flow!)
         this._tickPossessionAndPhase();
 
-        // 4) ON-BALL DECISION (패스 리시브 첫 프레임에는 볼 터치/소유 상태를 유지해 중계 화면 및 점유율 집계 정상화)
-        if (this.ball.state === BallState.CONTROLLED && this.ball.owner && !justReceivedPass) {
-            this._onBallDecision(this.ball.owner);
+        // 4) ON-BALL DECISION (패스 리시브 첫 프레임에는 볼 터치/소유 상태를 유지하되, 앞이 열려 있으면 멈칫하지 않고 전진 퍼스트 터치)
+        if (this.ball.state === BallState.CONTROLLED && this.ball.owner) {
+            if (!justReceivedPass) {
+                this._onBallDecision(this.ball.owner);
+            } else if (this.ball.owner.position !== 'GK') {
+                const rec = this.ball.owner;
+                const recHome = rec.teamId === 'home';
+                const recDir = recHome ? 1 : -1;
+                if (this._forwardClearSpace(rec) >= 8.0) {
+                    const touchX = clamp(rec.x + recDir * 3.5, 3, 97);
+                    const touchY = clamp(rec.y + (50 - rec.y) * 0.08, 4, 96);
+                    this._physicsStep(rec, touchX, touchY, 0.72);
+                    this.ball.x = rec.x;
+                    this.ball.y = rec.y;
+                }
+            }
         }
 
         // 5) OFF-BALL AI (ALL players)
@@ -1514,12 +1588,22 @@ class RealSoccerEngine {
 
     getSnapshot(forceCelebration = false) {
         return {
-            ball: { x: this.ball.x, y: this.ball.y, z: this.ball.z, state: this.ball.state },
+            ball: {
+                x: this.ball.x,
+                y: this.ball.y,
+                z: this.ball.z,
+                vx: this.ball.velocity ? this.ball.velocity.x : 0,
+                vy: this.ball.velocity ? this.ball.velocity.y : 0,
+                state: this.ball.state
+            },
             players: this.players.map(p => ({
                 id: p.id,
                 name: p.name,
                 x: p.x,
                 y: p.y,
+                vx: p.vx,
+                vy: p.vy,
+                facing: Number.isFinite(p.facing) ? p.facing : (p.teamId === 'home' ? 0 : Math.PI),
                 team: p.teamId,
                 teamId: p.teamId,
                 position: p.position,
@@ -1821,7 +1905,11 @@ class RealSoccerEngine {
         const behavior = this.getRoleBehavior(player.role);
         const onFlank = player.y < 25 || player.y > 75;
         const nDef = this._nearestOpponent(player);
-        const underPressure = nDef && nDef.dist < 4.8;
+        // 등 뒤에서 쫓아오는 수비수(ahead < -1.2, dist >= 2.6)는 전방 압박으로 간주하지 않아 돌파 중 주저함 방지
+        const nDefAhead = nDef ? (isHome ? (nDef.player.x - player.x) : (player.x - nDef.player.x)) : 99;
+        const underPressure = Boolean(nDef && (nDef.dist < 2.6 || (nDef.dist < 4.5 && nDefAhead >= -1.2)));
+        const openForwardSpace = this._forwardClearSpace(player);
+        const hasWideOpenSpace = !underPressure && openForwardSpace >= 11.5;
         const effectSpeed = this.getEffectiveStat(player, 'speed');
         const effDrib = this.getEffectiveStat(player, 'dribble');
         const isWinger = (behavior.hugLine && onFlank) || Math.abs(player.y - 50) > 20 || ['LW', 'RW', 'LM', 'RM'].includes(player.detailPosition);
@@ -1947,16 +2035,16 @@ class RealSoccerEngine {
             ['DM', 'CDM', 'ANC', 'HB', 'BWM', 'DLP', 'REG'].includes(player.role) ||
             ['CDM', 'DM'].includes(player.detailPosition)
         );
-        let maxMfDriveDist = isHoldingAnchorDM ? 4.2 : (isCounterStyle ? 6.5 : (inTransitionDrive ? 11.0 : 8.5));
-        let maxMfHoldTicks = isHoldingAnchorDM ? 2 : (isCounterStyle ? 3 : (inTransitionDrive ? 5 : 4));
-        if (effDrib < 66) {
-            maxMfDriveDist = Math.min(maxMfDriveDist, 5.5);
-            maxMfHoldTicks = Math.min(maxMfHoldTicks, 3);
+        let maxMfDriveDist = isHoldingAnchorDM ? 5.5 : (isCounterStyle ? 9.0 : (inTransitionDrive ? 15.0 : 12.5));
+        let maxMfHoldTicks = isHoldingAnchorDM ? 3 : (isCounterStyle ? 4 : (inTransitionDrive ? 8 : 6));
+        if (effDrib < 64) {
+            maxMfDriveDist = Math.min(maxMfDriveDist, 7.5);
+            maxMfHoldTicks = Math.min(maxMfHoldTicks, 4);
         }
         const hasOpenMidfieldRunway = player.position === 'MF' && !isLongBallTactic && !isConservativeHold &&
             !underPressure && frontCrowdEarly === 0 &&
-            (!nDef || nDef.dist >= 5.2) &&
-            distToGoal > 24 && progFromOwn < (isHoldingAnchorDM ? 50 : 64) &&
+            openForwardSpace >= 10.5 &&
+            distToGoal > 20 && progFromOwn < (isHoldingAnchorDM ? 56 : 74) &&
             (player._dribbleDistance || 0) < maxMfDriveDist &&
             player._ballHoldTicks <= maxMfHoldTicks;
         const bestPassIsGoodForwardMF = bestPassTarget && bestPassTarget.position === 'MF' &&
@@ -2003,29 +2091,33 @@ class RealSoccerEngine {
             return;
         }
 
-        // [긴급 슈팅] 골문 정면 4.5m 바로 앞 (각도가 열린 확실한 탭인 상황만 허용)
-        const dYToGoal = Math.abs(player.y - 50);
-        const shotAngleToGoal = Math.atan2(dYToGoal, Math.max(1, distToGoal));
-        if (distToGoal <= 4.5 && dYToGoal <= 8.5 && player.position !== 'GK') {
+        // [긴급 슈팅] 골문 정면 바로 앞 (실제 골포스트 폭 안쪽의 확실한 탭인만 허용, 사각 슈팅 금지)
+        const shotGeom = this._getShotGeometry(player, goalX);
+        const dYToGoal = shotGeom.dY;
+        const shotAngleToGoal = shotGeom.shotAngle;
+        if (distToGoal <= 5.0 && dYToGoal <= 6.2 && shotGeom.laneBlockers === 0 && player.position !== 'GK') {
             this._attemptShoot(player, goalX);
             return;
         }
 
         // 컷백 및 크로스 기회 감지: 엔드라인/측면에서 페널티 박스 및 아크 정면 2선으로 꺾어주거나 올려주는 찬스
         const isCutback = distToGoal <= 24 && Math.abs(player.y - 50) > 14 &&
-            bestPassTarget && (Math.abs(bestPassTarget.x - goalX) <= 26) &&
-            (Math.abs(bestPassTarget.y - 50) <= 26) &&
+            bestPassTarget && (Math.abs(bestPassTarget.x - goalX) <= 22) &&
+            (Math.abs(bestPassTarget.y - 50) <= 20) &&
             (Math.abs(bestPassTarget.x - goalX) >= distToGoal - 2);
         const isCross = distToGoal <= 36 && Math.abs(player.y - 50) > 16 &&
-            bestPassTarget && (Math.abs(bestPassTarget.x - goalX) <= 22) &&
-            (Math.abs(bestPassTarget.y - 50) <= 26) &&
+            bestPassTarget && (Math.abs(bestPassTarget.x - goalX) <= 19) &&
+            (Math.abs(bestPassTarget.y - 50) <= 20) &&
             (Math.abs(bestPassTarget.x - goalX) < distToGoal + 2);
         const bestPassIsRetreat = bestPassTarget &&
             Math.abs(bestPassTarget.x - goalX) > distToGoal + 1.5 &&
             !isCutback && !isCross;
+        const bestPassIsSideways = bestPassTarget &&
+            !bestPassIsRetreat && !isCutback && !isCross &&
+            Math.abs(bestPassTarget.x - goalX) >= distToGoal - 2.5;
 
-        // [공격 다변화: 아크 정면 2선 중거리 슈팅 & ZD 감아차기 (17 ~ 28m, 각도가 열린 정면/하프스페이스 한정)]
-        if (distToGoal >= 17 && distToGoal <= 28 && shotAngleToGoal <= 0.58 && player.position !== 'DF' && player.position !== 'GK') {
+        // [공격 다변화: 아크 정면 2선 중거리 슈팅 & ZD 감아차기 (17 ~ 28m, 각도와 슛 코스가 열린 정면/하프스페이스 한정)]
+        if (distToGoal >= 17 && distToGoal <= 28 && !shotGeom.isDeadAngle && shotAngleToGoal <= 0.48 && shotGeom.laneBlockers === 0 && player.position !== 'DF' && player.position !== 'GK') {
             const effSh = this.getEffectiveStat(player, 'shooting');
             const frontCrowd = this._numOpponentsAhead(player, 8, 15);
             const oppTSet = (this.tacticSettings && this.tacticSettings[tid === 'home' ? 'away' : 'home']) || {};
@@ -2067,18 +2159,19 @@ class RealSoccerEngine {
             }
         }
 
-        const frontCrowdPre = this._numOpponentsAhead(player, 10, 18);
-        // 티키타카/점유는 전진·연결 패스를 우선하되, 앞 공간이 열려있으면 먼저 치고 나가 수비를 끌어낸 뒤 연결한다.
-        const isForwardCandidate = bestPassTarget && Math.abs(bestPassTarget.x - goalX) < distToGoal - 2.0;
+        const frontCrowdPre = this._numOpponentsAhead(player, 10, 12);
+        // 티키타카/점유는 전진·연결 패스를 우선하되, 앞 공간이 크게 열려있으면 주저하지 않고 먼저 치고 나가 수비를 끌어낸다.
+        const isForwardCandidate = bestPassTarget && Math.abs(bestPassTarget.x - goalX) < distToGoal - 3.0;
         const allowFirstTouchHold = !underPressure && frontCrowdPre === 0 &&
-            player.position !== 'DF' && distToGoal > 20 &&
-            player._ballHoldTicks <= 2 &&
+            player.position !== 'DF' && distToGoal > 18 &&
+            (player._ballHoldTicks <= 2 || (hasWideOpenSpace && player._ballHoldTicks <= 5 && !isForwardCandidate)) &&
             !(killerPass && killerPass.score >= 70) &&
             !(isForwardCandidate && passScore >= 72);
         if (isShortCombinationTactic && bestPassTarget && Number.isFinite(bestPassScore) &&
             !bestPassIsRetreat && !allowFirstTouchHold &&
+            !(hasWideOpenSpace && bestPassIsSideways && player.position !== 'DF') &&
             (!underPressure || passScore >= carryScore - 8) &&
-            (isForwardCandidate || underPressure || frontCrowdPre > 0 || player._ballHoldTicks >= 2) &&
+            (isForwardCandidate || underPressure || frontCrowdPre > 0 || player._ballHoldTicks >= 3) &&
             passScore >= carryScore + 6) {
             this._executePassV3(player, bestPassTarget, phase);
             return;
@@ -2095,20 +2188,21 @@ class RealSoccerEngine {
             }
 
             const sc = this._shootChance(player, goalX, distToGoal);
-            const clearSight = !this._isFrontalBlocked(player, goalX);
+            const clearSight = shotGeom.laneBlockers === 0 && !this._isFrontalBlocked(player, goalX);
             const isCentralST = player.position === 'FW' && !isFlankWinger && Math.abs(player.slotY - 50) <= 15;
             const isAttackingWideOrAM = isFlankWinger || ['AM', 'AP', 'SS', 'IW', 'IF', 'W', 'BBM', 'MEZ', 'LM', 'RM'].includes(player.role);
             const roleShotBonus = isCentralST ? 16 : (isAttackingWideOrAM ? 16 : (player.position === 'MF' ? 13 : 8));
-            // 골대와의 각도가 좁을수록 슈팅 점수를 크게 깎아 컷백·크로스·패스·안쪽 드리블을 선택하게 유도
-            const isVeryNarrowAngle = dYToGoal > 8.5 && (shotAngleToGoal > 0.96 || (dYToGoal > 18 && shotAngleToGoal > 0.72));
-            const narrowAnglePenalty = dYToGoal > 8.5 && shotAngleToGoal > 0.45
-                ? (shotAngleToGoal - 0.45) * 42
+            // 골대 개방각과 슛 코스 차단 여부를 엄격 반영 (없는 각에서는 슛 금지 -> 컷백·크로스·안쪽 드리블)
+            const isVeryNarrowAngle = shotGeom.isDeadAngle;
+            const narrowAnglePenalty = dYToGoal > 7.0 && shotAngleToGoal > 0.42
+                ? (shotAngleToGoal - 0.42) * 55
                 : 0;
-            const shootScore = sc * 100 + roleShotBonus + (clearSight ? 12 : 0) - (underPressure ? 8 : 0) - narrowAnglePenalty;
-            const shootThreshold = distToGoal <= 8 ? 28 : (distToGoal <= 14 ? 38 : (distToGoal <= 19 ? 47 : 55));
+            const blockerPenalty = shotGeom.laneBlockers * (distToGoal > 8 ? 22 : 10);
+            const shootScore = sc * 100 + roleShotBonus + (clearSight ? 12 : 0) - (underPressure ? 8 : 0) - narrowAnglePenalty - blockerPenalty;
+            const shootThreshold = distToGoal <= 8 ? 30 : (distToGoal <= 14 ? 40 : (distToGoal <= 19 ? 49 : 57));
 
             // 컷백이나 크로스: 각도가 좁은 측면/엔드라인일수록 직접 슈팅 대신 중앙 컷백/크로스 적극 선택
-            if ((isCutback || isCross) && (isVeryNarrowAngle || (dYToGoal > 16 && passScore >= carryScore - 14 && (distToGoal > 11 || shotAngleToGoal > 0.65 || Math.random() < 0.65)))) {
+            if ((isCutback || isCross) && (isVeryNarrowAngle || (dYToGoal > 14 && passScore >= carryScore - 14 && (distToGoal > 10 || shotAngleToGoal > 0.58 || Math.random() < 0.70)))) {
                 this._executePassV3(player, bestPassTarget, phase);
                 return;
             }
@@ -2116,9 +2210,9 @@ class RealSoccerEngine {
             // 중앙 ST가 수비 압박을 받을 때 2선/윙어 오픈 동료에게 레이오프·연계 허용 (스트라이커 단독 슈팅 독점 완화)
             const isTargetOpenNonST = bestPassTarget && bestPassTarget !== player &&
                 (bestPassTarget.position === 'MF' || ['LW', 'RW', 'LM', 'RM'].includes(bestPassTarget.detailPosition) || ['IW', 'IF', 'W', 'AM', 'AP', 'SS', 'BBM', 'MEZ'].includes(bestPassTarget.role)) &&
-                Math.abs(bestPassTarget.x - goalX) <= 23 && Math.abs(bestPassTarget.y - 50) <= 24 &&
+                Math.abs(bestPassTarget.x - goalX) <= 21 && Math.abs(bestPassTarget.y - 50) <= 19 &&
                 this.players.filter(o => o.teamId !== tid && o.position !== 'GK' && Math.hypot(o.x - bestPassTarget.x, o.y - bestPassTarget.y) < 6.5).length === 0;
-            if (isCentralST && isTargetOpenNonST && (underPressure || !clearSight || (distToGoal > 11 && Math.random() < 0.34))) {
+            if (isCentralST && isTargetOpenNonST && (underPressure || shotGeom.laneBlockers >= 1 || (distToGoal > 12 && Math.random() < 0.28))) {
                 this._executePassV3(player, bestPassTarget, phase);
                 return;
             }
@@ -2126,18 +2220,28 @@ class RealSoccerEngine {
             // 골문 앞 탭인/오픈 찬스 타겟 확인
             const isTargetForwardOrBox = bestPassTarget && (
                 isCutback || isCross ||
-                ((Math.abs(bestPassTarget.x - goalX) <= distToGoal + 1.0) && Math.abs(bestPassTarget.y - 50) <= 24)
+                ((Math.abs(bestPassTarget.x - goalX) <= distToGoal + 1.0) && Math.abs(bestPassTarget.y - 50) <= 20)
             );
             const isPassBetterFinish = bestPassTarget && (
                 isCutback || isCross ||
-                ((Math.abs(bestPassTarget.x - goalX) < distToGoal - 5.5) && Math.abs(bestPassTarget.y - 50) < 14 && (Math.abs(player.y - 50) > 16 || !clearSight)) ||
-                (shotAngleToGoal > 0.72 && Math.abs(bestPassTarget.y - 50) < dYToGoal - 6 && Math.abs(bestPassTarget.x - goalX) <= 20)
+                ((Math.abs(bestPassTarget.x - goalX) < distToGoal - 5.5) && Math.abs(bestPassTarget.y - 50) < 14 && (Math.abs(player.y - 50) > 14 || !clearSight)) ||
+                (shotAngleToGoal > 0.62 && Math.abs(bestPassTarget.y - 50) < dYToGoal - 5 && Math.abs(bestPassTarget.x - goalX) <= 18)
             );
 
-            // 박스 안 정면이 열렸거나 슈팅 점수가 임계값을 넘으면 슈팅 (단, 각도가 극도로 좁으면 슈팅 금지 -> 패스/드리블!)
-            const isClearCloseTapIn = distToGoal <= 7 && dYToGoal <= 8.5;
-            if (!isVeryNarrowAngle && (isClearCloseTapIn || ((shootScore >= shootThreshold) && (!isPassBetterFinish || (clearSight && distToGoal <= 16 && shotAngleToGoal <= 0.62) || Math.random() < (shotAngleToGoal > 0.70 ? 0.25 : 0.65))))) {
+            // 박스 안 정면이 열렸거나 슈팅 점수가 임계값을 넘으면 슈팅 (단, 사각이거나 슛 코스가 막혀있으면 슈팅 억제 -> 패스/드리블!)
+            const isClearCloseTapIn = distToGoal <= 6.5 && dYToGoal <= 6.5 && shotGeom.laneBlockers === 0;
+            const shotLanePlayable = shotGeom.laneBlockers === 0 || (distToGoal <= 7.5 && dYToGoal <= 7.0);
+            if (!isVeryNarrowAngle && shotLanePlayable && (isClearCloseTapIn || ((shootScore >= shootThreshold) && (!isPassBetterFinish || (clearSight && distToGoal <= 15 && shotAngleToGoal <= 0.55) || Math.random() < (shotGeom.isTightAngle ? 0.18 : 0.62))))) {
                 this._attemptShoot(player, goalX);
+                return;
+            }
+
+            // 앞이 열려 있고 더 좋은 각도/거리로 파고들 수 있으면 주저하며 패스하지 말고 과감히 박스 안으로 전진 돌파!
+            const canDriveIntoBox = !underPressure && openForwardSpace >= 7.5 && distToGoal > 8.0 && !isPassBetterFinish && (!isVeryNarrowAngle || dYToGoal <= 24);
+            if (canDriveIntoBox && (!isVeryNarrowAngle || !isTargetForwardOrBox)) {
+                player._dribbleCommit = 2;
+                if (player.burstTimer <= 0 && isConfidentDribbler) player.burstTimer = 8;
+                this._dribbleV3(player, goalX, moveDir, phase, underPressure, isWinger, distToGoal, nDef, effectSpeed);
                 return;
             }
 
@@ -2152,7 +2256,7 @@ class RealSoccerEngine {
             return;
         }
 
-        const frontCrowd = this._numOpponentsAhead(player, 10, 18);
+        const frontCrowd = this._numOpponentsAhead(player, 10, 10);
         const roleCanCarry = player.position === 'FW' ||
             isFlankWinger ||
             ['CM', 'BBM', 'MEZ'].includes(player.role) ||
@@ -2161,20 +2265,32 @@ class RealSoccerEngine {
         const clearForwardRun = !underPressure && frontCrowd === 0 &&
             !this._isFrontalBlocked(player, goalX);
 
-        // 전방이 완전히 비었고 수비수 한 명만 제치면 골문과 마주하는 경우에는
-        // 안전한 후퇴 패스가 carry 판단을 덮어쓰지 못하게 한다.
+        // 전방이 완전히 비어 있을 때는 안전한 후퇴/횡패스가 전진 돌파 판단을 덮어쓰지 못하게 한다.
         const hasClear1v1Runway = !underPressure &&
-            frontCrowd === 0 &&
+            (frontCrowd === 0 || openForwardSpace >= 11.5) &&
             !this._isFrontalBlocked(player, goalX) &&
-            distToGoal > 14 &&
+            distToGoal > 12 &&
             player.position !== 'DF';
-        if (hasClear1v1Runway && bestPassIsRetreat) {
-            if (!roleCanCarry) {
+        if (hasClear1v1Runway && (bestPassIsRetreat || bestPassIsSideways || !bestPassTarget)) {
+            if (!roleCanCarry && !hasWideOpenSpace) {
                 if (bestPassTarget) this._executePassV3(player, bestPassTarget, phase);
                 return;
             }
             player._dribbleCommit = 2;
             if (player.burstTimer <= 0 && isConfidentDribbler) player.burstTimer = 10;
+            this._dribbleV3(player, goalX, moveDir, phase, underPressure, isWinger, distToGoal, nDef, effectSpeed);
+            return;
+        }
+
+        // 넓은 전방 공간이 열려 있으면(11.5야드 이상) 확실한 킬패스가 아닌 이상 주저하지 않고 전진 운반!
+        const hasSuperiorForwardPass = Boolean(
+            (killerPass && killerPass.score >= 66) ||
+            (isForwardCandidate && bestPassTarget && passScore >= carryScore + 12)
+        );
+        if (hasWideOpenSpace && player.position !== 'DF' && !isConservativeHold && !hasSuperiorForwardPass &&
+            (roleCanCarry || openForwardSpace >= 14.0)) {
+            player._dribbleCommit = 2;
+            if (player.burstTimer <= 0 && isConfidentDribbler) player.burstTimer = 9;
             this._dribbleV3(player, goalX, moveDir, phase, underPressure, isWinger, distToGoal, nDef, effectSpeed);
             return;
         }
@@ -2271,24 +2387,46 @@ class RealSoccerEngine {
         const under = this._isUnderPressure(gk);
         const tid = gk.teamId;
         const isHome = tid === 'home';
-        gk.vx *= 0.3; gk.vy *= 0.3;
-        const homeX = gk.baseX || (isHome ? 3.2 : 96.8);
-        gk.x += (homeX - gk.x) * 0.25 + gk.vx;
-        gk.y += (clamp(50 + (this.ball.y - 50) * 0.08, 42, 58) - gk.y) * 0.25 + gk.vy;
+        gk._holdTicks = (gk._holdTicks || 0) + 1;
+        gk.vx *= 0.35; gk.vy *= 0.35;
+        const homeX = gk.baseX || (isHome ? 4.0 : 96.0);
+        gk.x += (homeX - gk.x) * 0.22 + gk.vx;
+        gk.y += (clamp(50 + (this.ball.y - 50) * 0.10, 42, 58) - gk.y) * 0.22 + gk.vy;
+        gk.facing = isHome ? 0 : Math.PI;
         if (this.ball.owner === gk) { this.ball.x = gk.x; this.ball.y = gk.y; }
+
+        // GK도 1~2틱 주변을 스캔한 뒤 배급 (강한 압박 시에는 즉시 배급)
+        if (!under && gk._holdTicks < 3) return;
+
         const mates = this.players.filter(p => p.teamId === tid && p !== gk);
-        const dfs = mates.filter(p => p.position === 'DF');
-        let target = null;
-        if (dfs.length) {
-            target = dfs.slice().sort((a, b) => {
-                const ap = ['CD', 'BPD', 'NCB'].includes(a.role) ? 0 : 1;
-                const bp = ['CD', 'BPD', 'NCB'].includes(b.role) ? 0 : 1;
-                if (ap !== bp) return ap - bp;
-                return Math.hypot(a.x - gk.x, a.y - gk.y) - Math.hypot(b.x - gk.x, b.y - gk.y);
-            })[0];
+        const opps = this.players.filter(p => p.teamId !== tid && p.position !== 'GK');
+        const minOppDist = (m) => {
+            let best = 999;
+            for (const o of opps) {
+                const d = Math.hypot(o.x - m.x, o.y - m.y);
+                if (d < best) best = d;
+            }
+            return best;
+        };
+
+        // 마킹이 느슨한 DF/MF 중 가장 안전한 빌드업 대상 선택 (전방 압박 시 미드필더/장거리 배급)
+        const candidates = mates
+            .filter(m => m.position === 'DF' || m.position === 'MF')
+            .map(m => {
+                const openSpace = minOppDist(m);
+                const d = Math.hypot(m.x - gk.x, m.y - gk.y);
+                const roleBonus = (m.position === 'DF' && ['CD', 'BPD', 'NCB'].includes(m.role)) ? 8 : (m.position === 'DF' ? 5 : 2);
+                const distPenalty = d > 48 ? (d - 48) * 0.5 : 0;
+                return { m, score: openSpace * 2.2 + roleBonus - distPenalty };
+            })
+            .sort((a, b) => b.score - a.score);
+
+        let target = candidates.length ? candidates[0].m : mates[0];
+        if (target) {
+            gk._holdTicks = 0;
+            this._executePassV3(gk, target, 'building');
+            return;
         }
-        if (!target) target = mates.find(p => p.position === 'MF') || mates[0];
-        if (target) { this._executePassV3(gk, target, 'building'); return; }
     }
 
     _isUnderPressure(player) {
@@ -2426,18 +2564,20 @@ class RealSoccerEngine {
         if (dist > 45) score -= ((dist - 45) * 1.8 + 24);
         else if (dist > 28) score -= ((dist - 28) * 1.1 + 8);
 
-        // [가로지르는 패스(Cross-field / 대각선 횡단 패스) 대폭 억제 및 인접 채널 연계 우대]
+        // [대각선/사이드 전환 정상화: 빈 반대 측면으로의 전환 허용 + 짧은 인접 연계 균형]
         const yShift = Math.abs(to.y - from.y);
-        const isSameOrAdjChannel = yShift <= 26;
+        const isSameOrAdjChannel = yShift <= 28;
         const isShortCombination = dist >= 5 && dist <= 24 && yShift <= 24 && laneBlock === 0;
         const isSafeSupportTarget = oppNearRecv <= 1 && isShortCombination;
         if (isCrossCandidate || isCutbackCandidate || isBoxEntryToMid) {
-            // 박스 안 크로스·컷백·2선 아크 투입은 중앙 연계이므로 yShift 감점 면제
+            // 박스 안 크로스·컷백·2선 아크 투입은 yShift 감점 면제
+        } else if (isSwitchPlay && oppNearRecv === 0 && laneBlock === 0 && this.getEffectiveStat(from, 'passing') >= 70) {
+            // 반대 측면에 노마크 동료가 열려 있으면 스위치 플레이(사이드 체인지) 우대!
+            score += 14;
         } else {
-            if (yShift > 38) score -= (75 + (yShift - 38) * 2.0);
-            else if (yShift > 24) score -= (34 + (yShift - 24) * 1.5);
-            else if (yShift > 15) score -= (10 + (yShift - 15) * 0.8);
-            else if (dist <= 22) score += 18; // 같은 레인/인접 채널 짧은 연계 우대
+            if (yShift > 42) score -= 18;
+            else if (yShift > 28) score -= 8;
+            else if (dist <= 22) score += 12;
         }
 
         // [밑에서 받으러 오는 선수(Check-to-Ball / Link-up) 패스 우대]
@@ -2707,28 +2847,28 @@ class RealSoccerEngine {
         if (this.getRoleBehavior(from.role).hugLine && dToGoal < 28) {
             if (to.position === 'FW' && Math.abs(to.y - 50) < 35) score += 40;
         }
-        // Escape press: favor outlet / diagonal / forward options over lazy backpasses
+        // Escape press: allow calm recycling to free teammates as well as forward outlets
         if (fromUnderPressure) {
-            if (forward) score += 22;
-            if (back) score -= 40;  // [TUNED] Under pressure, back pass is very dangerous
-            if (later && dist > 8 && isSameOrAdjChannel) score += 8;
-            if (to.position === 'FW' && isSameOrAdjChannel) score += 18;
-            else if (to.position === 'MF' && !back && isSameOrAdjChannel) score += 14;
-            if (oppNearRecv === 0 && !back && isSameOrAdjChannel) score += 14;
-            if (laneBlock === 0 && dist > 10 && !back && isSameOrAdjChannel) score += 10;
-            // Bonus for short support pass to free nearby teammate
-            if (dist < 14 && oppNearRecv === 0 && !back && isSameOrAdjChannel) score += 16;
+            if (forward && laneBlock === 0) score += 16;
+            if (back) score += (oppNearRecv === 0 && laneBlock === 0) ? 8 : -10;
+            if (later && dist > 6) score += 12;
+            if (to.position === 'FW' && isSameOrAdjChannel && oppNearRecv === 0) score += 14;
+            else if (to.position === 'MF' && oppNearRecv === 0) score += 14;
+            if (oppNearRecv === 0 && laneBlock === 0) score += 12;
+            if (dist < 15 && oppNearRecv === 0 && laneBlock === 0) score += 14;
         }
-        if (phase !== 'finalThird' && to.position === 'DF' && from.position !== 'DF') score -= 10;
+        if (phase !== 'finalThird' && to.position === 'DF' && from.position !== 'DF') score -= 4;
 
-        // [NEW] Wing-to-wing pass: from one wide flank to the opposite wide flank
-        // (e.g., left winger to right winger) — nearly impossible in real football
+        // 반대 측면 전환(Switch of Play): 마킹이 몰려 있을 때만 감점, 열려 있으면 허용
         const fromFarLeft  = from.y < 28;
         const fromFarRight = from.y > 72;
         const toFarLeft    = to.y < 28;
         const toFarRight   = to.y > 72;
         const isOppositeFlanks = (fromFarLeft && toFarRight) || (fromFarRight && toFarLeft);
-        if (isOppositeFlanks) score -= 110; // 반대편 터치라인으로 가로지르는 패스 강력 억제
+        if (isOppositeFlanks) {
+            if (oppNearRecv >= 1 || laneBlock >= 1) score -= 28;
+            else if (this.getEffectiveStat(from, 'passing') >= 74) score += 10;
+        }
 
         // ─────────────────────────────────────────────────────────────
         // [인과관계 전술 엔진] 6대 전술 & 중원 우회 & 3자 패스 & 롤 시너지
@@ -2998,8 +3138,8 @@ class RealSoccerEngine {
 
         let passKind = 'safe';
         const forward = dToGoalTo < dToGoalFr - 1;
-        const isCutback = dToGoalFr <= 18 && Math.abs(from.y - 50) > 16 && dToGoalTo <= 26 && Math.abs(to.y - 50) <= 24 && dToGoalTo >= dToGoalFr + 2;
-        const isCross = dToGoalFr <= 36 && Math.abs(from.y - 50) > 16 && dToGoalTo <= 22 && Math.abs(to.y - 50) <= 26 && dToGoalTo < dToGoalFr + 2;
+        const isCutback = dToGoalFr <= 18 && Math.abs(from.y - 50) > 16 && dToGoalTo <= 21 && Math.abs(to.y - 50) <= 19 && dToGoalTo >= dToGoalFr + 2;
+        const isCross = dToGoalFr <= 36 && Math.abs(from.y - 50) > 16 && dToGoalTo <= 19 && Math.abs(to.y - 50) <= 19 && dToGoalTo < dToGoalFr + 2;
         const isThrough = (isBehind || onShoulderOrBurst) &&
             (from.position === 'MF' || from.position === 'DF' || isPlaymakerFW) &&
             (to.position === 'FW' || ['W', 'IW', 'IF', 'SS'].includes(to.role)) &&
@@ -3250,16 +3390,17 @@ class RealSoccerEngine {
             }
 
             if (canBreakThrough) {
-                targetX = player.x + moveDir * 32;
-                targetY = player.y + evadeSign * 9;
+                targetX = player.x + moveDir * 28;
+                targetY = player.y + evadeSign * 10;
                 moveSpd = 0.86 * clamp(sf, 0.80, 1.46);
                 if (player.burstTimer <= 0) {
                     player.burstTimer = 6;
                 }
             } else {
-                targetY = player.y + evadeSign * 10;
-                targetX = player.x + moveDir * 22;
-                moveSpd = 0.76 * clamp(sf, 0.76, 1.36);
+                // 정면 돌파가 불리하면 측면/후방으로 접고 돌아 압박 탈출 & 패스 각 확보
+                targetY = player.y + evadeSign * 13;
+                targetX = player.x - moveDir * 5;
+                moveSpd = 0.72 * clamp(sf, 0.74, 1.30);
             }
         } else if (phase === 'progressing' || phase === 'counter') {
             targetX = player.x + moveDir * 40;
@@ -3275,12 +3416,19 @@ class RealSoccerEngine {
             moveSpd = 0.86 * clamp(sf, 0.80, 1.46);
         }
 
-        // NO BACKWARD DRIBBLING: prevent backward movement, but respect pitch boundary clamp
-        // [BUG FIX] When player.x is near 97-98, forcing x+6 would exceed clamp(97), creating
-        // a targetX < player.x situation that causes physics oscillation at the goal line.
+        // 압박/정면 차단 상황에서는 뒤로 접거나 횡으로 도는 탈압박 드리블 허용
+        const inCornerDeadZone = distToGoal < 9 && Math.abs(player.y - 50) > 14;
         const boundX_hi = 97, boundX_lo = 3;
-        if (moveDir === 1) targetX = Math.min(boundX_hi, Math.max(targetX, Math.min(player.x + 6, boundX_hi)));
-        else targetX = Math.max(boundX_lo, Math.min(targetX, Math.max(player.x - 6, boundX_lo)));
+        if (inCornerDeadZone) {
+            targetX = clamp(goalX - moveDir * 7.5, boundX_lo, boundX_hi);
+            targetY = clamp(50 + Math.sign(player.y - 50) * 6, 36, 64);
+        } else if (!underPressure && !isBlockedFront) {
+            if (moveDir === 1) {
+                targetX = Math.min(boundX_hi, Math.max(targetX, Math.min(player.x + 4, boundX_hi)));
+            } else {
+                targetX = Math.max(boundX_lo, Math.min(targetX, Math.max(player.x - 4, boundX_lo)));
+            }
+        }
 
         // Final MF unstuck! If player near MF band edge and free ahead, let pass through
         const isMF = player.position === 'MF';
@@ -3310,57 +3458,113 @@ class RealSoccerEngine {
 
     _isFrontalBlocked(player, goalX) {
         const isHome = player.teamId === 'home';
-        const checkX = isHome ? player.x + 10 : player.x - 10;
-        return this.players.some(p =>
-            p.teamId !== player.teamId && p.position !== 'GK' &&
-            Math.abs(p.x - checkX) < 10 && Math.abs(p.y - player.y) < 10
-        );
+        return this.players.some(p => {
+            if (p.teamId === player.teamId || p.position === 'GK') return false;
+            const ahead = isHome ? (p.x - player.x) : (player.x - p.x);
+            const lat = Math.abs(p.y - player.y);
+            return ahead > 0.4 && ahead < 9.5 && lat < 4.6;
+        });
+    }
+
+    _forwardClearSpace(player) {
+        const isHome = player.teamId === 'home';
+        let nearest = 25;
+        for (const p of this.players) {
+            if (p.teamId === player.teamId || p.position === 'GK') continue;
+            const ahead = isHome ? (p.x - player.x) : (player.x - p.x);
+            if (ahead >= 0.3 && ahead < nearest && Math.abs(p.y - player.y) < 5.2) {
+                nearest = ahead;
+            }
+        }
+        return nearest;
     }
 
     _numOpponentsAhead(player, xAhead, yBand) {
         const isHome = player.teamId === 'home';
-        const lat = Math.min(yBand, 11);
+        const lat = Math.min(yBand, 6.2);
         let n = 0;
         for (const p of this.players) {
             if (p.teamId === player.teamId || p.position === 'GK') continue;
             const ahead = isHome ? (p.x - player.x) : (player.x - p.x);
-            if (ahead >= -1.0 && ahead <= xAhead && Math.abs(p.y - player.y) < lat) n++;
+            if (ahead >= 0.3 && ahead <= xAhead && Math.abs(p.y - player.y) < lat) n++;
         }
         return n;
+    }
+
+    // [슈팅 각도 및 슛 코스 정밀 기하학 평가]
+    _getShotGeometry(player, goalX) {
+        const dX = Math.abs(player.x - goalX);
+        const dY = Math.abs(player.y - 50);
+        const dist = Math.hypot(dX, dY);
+        const shotAngle = Math.atan2(dY, Math.max(0.8, dX));
+        // 골포스트 (y=44..56) 기준 실제 골문 개방 각도(deg)
+        const a1 = Math.atan2(44 - player.y, goalX - player.x);
+        const a2 = Math.atan2(56 - player.y, goalX - player.x);
+        let goalOpenDeg = Math.abs(a2 - a1) * (180 / Math.PI);
+        if (goalOpenDeg > 180) goalOpenDeg = 360 - goalOpenDeg;
+
+        // 슛 직선 경로(슈터 -> 골대 중앙) 위의 근접 수비수(블로커) 수 계산
+        const opp = player.teamId === 'home' ? 'away' : 'home';
+        let laneBlockers = 0;
+        const vx = goalX - player.x;
+        const vy = 50 - player.y;
+        const c2 = vx * vx + vy * vy;
+        for (const o of this.players) {
+            if (o.teamId !== opp || o.position === 'GK') continue;
+            const wx = o.x - player.x;
+            const wy = o.y - player.y;
+            const dFromShooter = Math.hypot(wx, wy);
+            if (dFromShooter > 11.5) continue;
+            const t = c2 > 0.01 ? clamp((vx * wx + vy * wy) / c2, 0, 1) : 0;
+            if (t <= 0.04 || t >= 0.96) continue;
+            const px = player.x + vx * t;
+            const py = player.y + vy * t;
+            const perp = Math.hypot(o.x - px, o.y - py);
+            if (perp < 2.2) laneBlockers++;
+        }
+
+        // 골문 정면 폭(y=43.5~56.5) 밖에서 각도가 극도로 좁거나 골문 개방각이 너무 작으면 사각(슈팅 금지)
+        const isDeadAngle = dY > 6.5 && (
+            goalOpenDeg < 16.5 ||
+            shotAngle > 0.86 ||
+            (dY > 14.5 && shotAngle > 0.66) ||
+            (dX < 5.5 && dY > 7.5)
+        );
+        const isTightAngle = !isDeadAngle && dY > 7.0 && (goalOpenDeg < 23 || shotAngle > 0.60);
+
+        return { dX, dY, dist, shotAngle, goalOpenDeg, laneBlockers, isDeadAngle, isTightAngle };
     }
 
     // ─────────────────────────────────────────────────────────────
     //  SHOOT / TACKLE
     // ─────────────────────────────────────────────────────────────
     _shootChance(player, goalX, dToGoal) {
-        // Angle block
-        const isBlockAngle = dToGoal < 40 && this.players.some(o => {
-            if (o.teamId === player.teamId) return false;
-            const d = Math.hypot(o.x - player.x, o.y - player.y);
-            if (d > 14) return false;
-            const dot = (goalX - player.x) * (o.x - player.x) + (50 - player.y) * (o.y - player.y);
-            const m1 = Math.hypot(goalX - player.x, 50 - player.y);
-            const ang = Math.acos(clamp(dot / (m1 * d + 0.001), -1, 1));
-            return ang < 0.3;
-        });
-        if (isBlockAngle && dToGoal > 16 && player.position !== 'FW' && Math.random() < 0.5) return 0;
+        const geom = this._getShotGeometry(player, goalX);
+        if (geom.isDeadAngle) return 0;
 
-        //  각도 페널티 (골대와의 각도가 좁을수록 슈팅 억제 -> 컷백/크로스/안쪽 돌파 유도)
-        const dY = Math.abs(player.y - 50);
-        const shotAngle = Math.atan2(dY, Math.max(1, dToGoal));
+        // 슛 직선 경로에 수비수가 서 있으면 슈팅 확률 대폭 감소
+        if (geom.laneBlockers >= 2 && dToGoal > 8) return 0;
+        if (geom.laneBlockers >= 1 && dToGoal > 14 && player.position !== 'FW' && Math.random() < 0.72) return 0;
+
+        // 각도 페널티 (골대와의 각도가 좁을수록 슈팅 억제 -> 컷백/크로스/안쪽 돌파 유도)
+        const dY = geom.dY;
+        const shotAngle = geom.shotAngle;
         let angleFactor = 1.0;
-        if (dY <= 7.0) {
+        if (dY <= 6.5) {
             angleFactor = 1.0; // 골문 정면 폭 안쪽은 각도 페널티 없음
-        } else if (shotAngle > 1.05) {
-            angleFactor = 0.05; // 60도 초과 사각: 사실상 슈팅 금지
-        } else if (shotAngle > 0.85) {
-            angleFactor = 0.22; // 매우 좁은 각도
-        } else if (shotAngle > 0.65) {
-            angleFactor = 0.48; // 좁은 측면 각도
-        } else if (shotAngle > 0.45) {
-            angleFactor = 0.76; // 하프스페이스 각도
-        } else if (shotAngle > 0.28) {
-            angleFactor = 0.92;
+        } else if (shotAngle > 0.85 || geom.goalOpenDeg < 18) {
+            angleFactor = 0.04; // 사실상 사각: 슈팅 금지 수준
+        } else if (shotAngle > 0.68) {
+            angleFactor = 0.24; // 매우 좁은 각도
+        } else if (shotAngle > 0.52) {
+            angleFactor = 0.52; // 좁은 측면 각도
+        } else if (shotAngle > 0.38) {
+            angleFactor = 0.78; // 하프스페이스 각도
+        } else if (shotAngle > 0.25) {
+            angleFactor = 0.93;
+        }
+        if (geom.laneBlockers >= 1) {
+            angleFactor *= (dToGoal <= 9 ? 0.65 : 0.35);
         }
 
         let b = 0;
@@ -3460,16 +3664,20 @@ class RealSoccerEngine {
         }
         goalChance = clamp(goalChance, minG, maxG);
 
-        this.ball.state = BallState.IN_FLIGHT;
-        this.ball._flightOrigin = { x: shooter.x, y: shooter.y };
-        this.ball.owner = null;
-        this.ball.targetPos = { x: goalX, y: 44 + Math.random() * 12 };
-        this.ball.flightDist = Math.max(1, Math.hypot(this.ball.targetPos.x - shooter.x, this.ball.targetPos.y - shooter.y));
-        this.ball.maxHeight = 1.8;
-        this.ball.speed = 6.2; // [템포 완화] 너무 휙 날아가지 않고 골망을 가르는 궤적이 선명히 보이는 슛 탄속
         const isGoal = Math.random() < goalChance;
         const targetProb = clamp(0.62 + (effSh - 70) * 0.005 - (d > 18 ? 0.16 : 0), 0.38, 0.85);
         const isTarget = isGoal || (Math.random() < targetProb);
+        const shotY = isTarget
+            ? (44.5 + Math.random() * 11)
+            : (Math.random() < 0.5 ? (35 + Math.random() * 7) : (58 + Math.random() * 7));
+
+        this.ball.state = BallState.IN_FLIGHT;
+        this.ball._flightOrigin = { x: shooter.x, y: shooter.y };
+        this.ball.owner = null;
+        this.ball.targetPos = { x: goalX, y: shotY };
+        this.ball.flightDist = Math.max(1, Math.hypot(this.ball.targetPos.x - shooter.x, this.ball.targetPos.y - shooter.y));
+        this.ball.maxHeight = isTarget ? (1.4 + Math.random() * 1.0) : (2.2 + Math.random() * 1.4);
+        this.ball.speed = 6.4;
         this.pendingShot = { isGoal, isTarget, shooter, goalX };
     }
 
@@ -3560,34 +3768,48 @@ class RealSoccerEngine {
                 const bl = blockers[0];
                 this.eventsQueue.push({ type: 'block', shooter: shooter.name, blocker: bl.name, desc: ` ${bl.name}, 몸을 날려 슈팅을 막아냅니다!` });
                 if (Math.random() < 0.38) {
-                    const cornerX = goalX === 100 ? 95 : 5;
-                    const cornerY = shooter.y < 50 ? 5 : 95;
+                    const cornerX = goalX === 100 ? 98.8 : 1.2;
+                    const cornerY = shooter.y < 50 ? 1.2 : 98.8;
                     this._startSetPiece('corner', shooter.teamId, cornerX, cornerY);
                     return;
                 }
+                // 실제 리바운드 물리: 블록한 위치에서 반사 속도로 튕겨나감
                 this.ball.state = BallState.LOOSE; this.ball.owner = null;
-                this.ball.x = bl.x + (isHomeAtt ? -5 : 5); this.ball.y = bl.y + (Math.random() - 0.5) * 16;
+                this.ball.lastOwner = bl;
+                this.ball.x = bl.x; this.ball.y = bl.y; this.ball.z = 0.8;
+                this.ball.vz = 1.1;
+                this.ball.velocity.x = (isHomeAtt ? -1 : 1) * (1.8 + Math.random() * 1.4);
+                this.ball.velocity.y = (Math.random() - 0.5) * 2.4;
                 this._triggerTurnover(opp);
                 return;
             }
             if (egk) {
+                // GK는 비행 중 이미 _gkOffBall에서 다이빙 이동했으므로 순간이동 대신 부드럽게 보정
                 const gkBase = egk.teamId === 'home' ? 3.2 : 96.8;
-                egk.x = gkBase; egk.y = clamp(this.ball.targetPos.y, 40, 60);
+                egk.x += (gkBase - egk.x) * 0.5;
+                egk.y += (clamp(this.ball.targetPos.y, 41, 59) - egk.y) * 0.65;
                 this.ball.x = egk.x; this.ball.y = egk.y;
                 const saveRoll = Math.random();
                 if (saveRoll < 0.22) {
                     this.eventsQueue.push({ type: 'save', shooter: shooter.name, gk: egk.name, desc: ` ${egk.name}, 손끝으로 쳐냅니다! 코너킥 선언!` });
-                    const cornerX = goalX === 100 ? 95 : 5;
-                    const cornerY = this.ball.targetPos.y < 50 ? 5 : 95;
+                    const cornerX = goalX === 100 ? 98.8 : 1.2;
+                    const cornerY = this.ball.targetPos.y < 50 ? 1.2 : 98.8;
                     this._startSetPiece('corner', shooter.teamId, cornerX, cornerY);
                 } else if (saveRoll < 0.36) {
                     this.eventsQueue.push({ type: 'save', shooter: shooter.name, gk: egk.name, desc: ` ${egk.name}, 슈팅을 펀칭!` });
+                    // 실제 펀칭 리바운드: 텔레포트 대신 공중 바운드 루즈볼로 튕겨나감
                     this.ball.state = BallState.LOOSE; this.ball.owner = null;
-                    this.ball.x = egk.x + (isHomeAtt ? -10 : 10); this.ball.y = egk.y + (Math.random() - 0.5) * 32;
+                    this.ball.lastOwner = egk;
+                    this.ball.x = egk.x; this.ball.y = egk.y; this.ball.z = 1.4;
+                    this.ball.vz = 1.3;
+                    this.ball.velocity.x = (isHomeAtt ? -1 : 1) * (2.6 + Math.random() * 1.5);
+                    this.ball.velocity.y = (Math.random() - 0.5) * 3.2;
                     this._triggerTurnover(opp);
                 } else {
                     this.eventsQueue.push({ type: 'save', shooter: shooter.name, gk: egk.name, desc: ` ${egk.name}, 안정적으로 캐치!` });
                     this.ball.state = BallState.CONTROLLED; this.ball.owner = egk;
+                    this.ball.velocity.x = 0; this.ball.velocity.y = 0; this.ball.z = 0; this.ball.vz = 0;
+                    egk._holdTicks = 0;
                     this.ball.x = egk.x; this.ball.y = egk.y;
                     this._triggerTurnover(opp);
                 }
@@ -3719,19 +3941,33 @@ class RealSoccerEngine {
     //  BALL FLIGHT STEP + INTERCEPTION
     // ─────────────────────────────────────────────────────────────
     _stepBallFlight() {
-        const BS = this.ball.speed || 7.0; // [FLR 물리 이식] 패스/슈팅 유형별 다이내믹 탄속 적용 (사람이 따라잡지 못하는 실제 볼 속도)
+        const baseBS = this.ball.speed || 7.0;
         const dx = this.ball.targetPos.x - this.ball.x;
         const dy = this.ball.targetPos.y - this.ball.y;
         const d = Math.hypot(dx, dy);
+        const totalD = Math.max(1, this.ball.flightDist || d || 1);
+        const curD = Math.hypot(this.ball.x - this.ball._flightOrigin.x, this.ball.y - this.ball._flightOrigin.y);
+        const progress = clamp(curD / totalD, 0, 1);
+        // 지상 패스는 잔디 마찰로 초반에 빠르고 종반에 감속, 로빙/슈팅은 공기저항 소폭 감속
+        const isGroundPass = !this.pendingShot && (this.ball.maxHeight || 0) <= 1.2;
+        const speedMult = isGroundPass ? (1.18 - 0.42 * progress) : (1.08 - 0.16 * progress);
+        const BS = Math.max(1.4, baseBS * speedMult);
+
+        if (d > 0.001) {
+            this.ball._flightDir = { x: dx / d, y: dy / d };
+            this.ball.velocity.x = (dx / d) * BS;
+            this.ball.velocity.y = (dy / d) * BS;
+        }
+
         if (d <= BS) {
             this.ball.x = this.ball.targetPos.x;
             this.ball.y = this.ball.targetPos.y;
             this.ball.z = 0;
             this.ball.state = BallState.LOOSE;
             if (this.pendingShot) return;
-            // Intended receiver auto pickup if close
+            // Intended receiver pickup: 현실적 리시브 반경(기존 8.5 워프 -> 3.8)
             const r = this.ball.intendedReceiver;
-            if (r && Math.hypot(r.x - this.ball.x, r.y - this.ball.y) < 8.5) {
+            if (r && Math.hypot(r.x - this.ball.x, r.y - this.ball.y) < 3.8) {
                 // [공식 오프사이드 판정] 패스 순간 오프사이드 위치에 있던 선수가 볼을 터치하는 순간 부심 깃발 & 휘슬!
                 if (this.pendingOffside && this.pendingOffside.receiver === r) {
                     this._handleOffsideWhistle(this.pendingOffside);
@@ -3743,26 +3979,38 @@ class RealSoccerEngine {
                     this.ball.isCutback = false;
                     const nearCB = this.players.find(p =>
                         p.teamId !== r.teamId && p.position !== 'GK' &&
-                        Math.hypot(p.x - this.ball.x, p.y - this.ball.y) < 4.8
+                        Math.hypot(p.x - this.ball.x, p.y - this.ball.y) < 4.5
                     );
                     if (nearCB) {
                         const attAir = (this.getEffectiveStat(r, 'physical') * 0.6 + this.getEffectiveStat(r, 'shooting') * 0.4);
                         const defAir = (this.getEffectiveStat(nearCB, 'physical') * 0.55 + this.getEffectiveStat(nearCB, 'defense') * 0.45);
                         if (Math.random() < clamp(0.46 + (defAir - attAir) * 0.01, 0.25, 0.72)) {
-                            // 수비수 공중볼 헤더 클리어링 성공!
-                            this.ball.state = BallState.CONTROLLED;
-                            this.ball.owner = nearCB;
+                            // 수비수 공중볼 헤더 클리어링: 바운드되는 루즈볼로 쳐냄
+                            const clearDir = nearCB.teamId === 'home' ? 1 : -1;
+                            this.ball.state = BallState.LOOSE;
+                            this.ball.owner = null;
+                            this.ball.lastOwner = nearCB;
                             this.ball.intendedReceiver = null;
-                            this.ball.x = nearCB.x; this.ball.y = nearCB.y; this.ball.z = 0;
+                            this.ball.x = nearCB.x; this.ball.y = nearCB.y; this.ball.z = 1.6;
+                            this.ball.vz = 1.4;
+                            this.ball.velocity.x = clearDir * (2.6 + Math.random() * 1.4);
+                            this.ball.velocity.y = (Math.random() - 0.5) * 2.4;
                             nearCB._protectionTicks = 3;
                             this.eventsQueue.push({ type: 'tackle', player: nearCB.name, desc: ` ${nearCB.name}, 높은 타점의 헤더로 위험한 크로스를 걷어냅니다!` });
                             this._triggerTurnover(nearCB.teamId);
                             return;
                         }
                     }
-                    if (Math.random() < 0.68) {
-                        const isHome = r.teamId === 'home';
-                        const goalX = isHome ? 100 : 0;
+                    const isHome = r.teamId === 'home';
+                    const goalX = isHome ? 100 : 0;
+                    const crossGeom = this._getShotGeometry(r, goalX);
+                    const canOneTouchCross = !crossGeom.isDeadAngle &&
+                        crossGeom.dX <= 19 &&
+                        crossGeom.dY <= 16 &&
+                        crossGeom.laneBlockers <= 1 &&
+                        !(crossGeom.isTightAngle && crossGeom.laneBlockers >= 1);
+                    const crossShotProb = crossGeom.isTightAngle ? 0.35 : 0.72;
+                    if (canOneTouchCross && Math.random() < crossShotProb) {
                         this._attemptShoot(r, goalX);
                         const finishType = Math.random() < 0.5 ? '다이렉트 고공 헤더' : '환상적인 논스톱 발리';
                         this.eventsQueue.push({ type: 'shoot', player: r.name, desc: ` ${r.name}, 크로스를 받아 ${finishType} 슛!!` });
@@ -3775,46 +4023,63 @@ class RealSoccerEngine {
                     this.ball.isCutback = false;
                     const nearDef = this.players.find(p =>
                         p.teamId !== r.teamId && p.position !== 'GK' &&
-                        Math.hypot(p.x - this.ball.x, p.y - this.ball.y) < 4.2
+                        Math.hypot(p.x - this.ball.x, p.y - this.ball.y) < 3.8
                     );
                     if (nearDef && Math.random() < 0.38) {
                         this.ball.state = BallState.CONTROLLED;
                         this.ball.owner = nearDef;
                         this.ball.intendedReceiver = null;
+                        this.ball.velocity.x = 0; this.ball.velocity.y = 0;
                         this.ball.x = nearDef.x; this.ball.y = nearDef.y; this.ball.z = 0;
                         nearDef._protectionTicks = 3;
+                        nearDef._holdTicks = 0;
                         this.eventsQueue.push({ type: 'tackle', player: nearDef.name, desc: ` ${nearDef.name}, 결정적인 컷백 패스를 끝까지 따라붙어 차단합니다!` });
                         this._triggerTurnover(nearDef.teamId);
                         return;
                     }
                     const isHome = r.teamId === 'home';
                     const goalX = isHome ? 100 : 0;
-                    this._attemptShoot(r, goalX);
-                    this.eventsQueue.push({ type: 'shoot', player: r.name, desc: ` ${r.name}, 컷백을 받아 지체 없이 논스톱 슈팅!!` });
-                    return;
+                    const cutGeom = this._getShotGeometry(r, goalX);
+                    const canOneTouchCutback = !cutGeom.isDeadAngle &&
+                        cutGeom.dX <= 20 &&
+                        cutGeom.dY <= 16.5 &&
+                        cutGeom.laneBlockers === 0;
+                    if (canOneTouchCutback && (!cutGeom.isTightAngle || Math.random() < 0.55)) {
+                        this._attemptShoot(r, goalX);
+                        this.eventsQueue.push({ type: 'shoot', player: r.name, desc: ` ${r.name}, 컷백을 받아 지체 없이 논스톱 슈팅!!` });
+                        return;
+                    }
                 }
 
                 this.ball.state = BallState.CONTROLLED;
                 this.ball.owner = r;
                 this.ball.intendedReceiver = null;
+                this.ball.velocity.x = 0; this.ball.velocity.y = 0; this.ball.vz = 0;
                 r._dribbleDistance = 0;
-                r._protectionTicks = 2; // 첫 터치 직후 즉시 0프레임 태클 방지
-                this.ball.isCross = false; // 플래그 초기화
+                r._holdTicks = 0;
+                r._protectionTicks = 2;
+                this.ball.isCross = false;
                 this.ball.isCutback = false;
                 this.ball.x = r.x; this.ball.y = r.y;
                 this.ball.z = 0;
-            } else if ((this.ball.y <= 20 || this.ball.y >= 80) && this.ball.lastOwner && Math.random() < 0.55) {
-                const opp = this.ball.lastOwner.teamId === 'home' ? 'away' : 'home';
-                this._startSetPiece('throwin', opp, clamp(this.ball.x, 8, 92), this.ball.y < 50 ? 4.5 : 95.5);
+            } else {
+                // 아무도 바로 잡지 못한 패스: 잔여 관성을 유지하며 잔디 위를 굴러감 (자연스러운 루즈볼 & 실제 아웃오브바운즈 유발)
+                this.ball.isCross = false;
+                this.ball.isCutback = false;
+                const dir = this.ball._flightDir || { x: 0, y: 0 };
+                const rollSpeed = Math.min(2.4, BS * 0.42);
+                this.ball.velocity.x = dir.x * rollSpeed;
+                this.ball.velocity.y = dir.y * rollSpeed;
+                if ((this.ball.maxHeight || 0) > 1.8) {
+                    this.ball.vz = Math.min(1.6, (this.ball.maxHeight || 0) * 0.28);
+                }
             }
         } else {
             const r = BS / d;
             this.ball.x += dx * r;
             this.ball.y += dy * r;
-            // [FLR 이식] 3D 포물선 탄도학 (Parabolic Arc) 계산
-            const totalD = this.ball.flightDist || 1;
-            const curD = Math.hypot(this.ball.x - this.ball._flightOrigin.x, this.ball.y - this.ball._flightOrigin.y);
-            const u = clamp(curD / totalD, 0, 1);
+            const nextCurD = Math.hypot(this.ball.x - this.ball._flightOrigin.x, this.ball.y - this.ball._flightOrigin.y);
+            const u = clamp(nextCurD / totalD, 0, 1);
             const h = this.ball.maxHeight || 0;
             this.ball.z = Math.max(0, 4 * h * u * (1 - u));
             this._checkInFlightInterception();
@@ -4176,35 +4441,61 @@ class RealSoccerEngine {
         const goalLineX = isHome ? 3.2 : 96.8;
         const ballDistToGoal = Math.abs(this.ball.x - goalX);
         const oppCarrier = (this.ball.owner && this.ball.owner.teamId !== gk.teamId) ? this.ball.owner : null;
+        const ownHasBall = this._possession && this._possession.teamId === gk.teamId;
+        const isSweeper = gk.role === 'SK';
 
-        // [키퍼 전진 타이밍 현실화]
-        // 볼이 멀거나 수비수가 커버 중일 때는 절대 일찍 튀어나오지 않고 골라인(3.2 / 96.8)을 침착하게 사수!
-        // 오직 상대 공격수가 골문 코앞(10.5m 이내) 중앙에서 수비수 없이 완벽한 1:1 단독 찬스를 맞았을 때만 각도를 좁히기 위해 제한적으로 전진
         let targetX = goalLineX;
-        let stepRate = 0.18;
-        if (oppCarrier && ballDistToGoal < 10.5 && ballDistToGoal > 3.5 && Math.abs(this.ball.y - 50) < 16) {
+        let targetY = clamp(50 + (this.ball.y - 50) * (ballDistToGoal < 14 ? 0.24 : 0.14), 42, 58);
+        let stepRate = 0.20;
+
+        // 1) 상대 슈팅이 날아오는 중: 미리 슈팅 예상 궤적(Y)으로 다이빙/이동 (도착 시 순간이동 제거)
+        const shotComingToMe = this.pendingShot && this.ball.state === BallState.IN_FLIGHT &&
+            this.pendingShot.shooter && this.pendingShot.shooter.teamId !== gk.teamId;
+        if (shotComingToMe && this.ball.targetPos) {
+            targetX = isHome ? 3.0 : 97.0;
+            targetY = clamp(this.ball.targetPos.y, 41, 59);
+            stepRate = 0.42;
+        }
+        // 2) 박스 안 루즈볼: 키퍼가 충분히 가까우면 직접 뛰어나와 캐치
+        else if (this.ball.state === BallState.LOOSE && ballDistToGoal < 13 && Math.abs(this.ball.y - 50) < 20) {
+            targetX = clamp(this.ball.x, isHome ? 2.5 : 86, isHome ? 14 : 97.5);
+            targetY = clamp(this.ball.y, 32, 68);
+            stepRate = 0.32;
+        }
+        // 3) 1:1 단독 찬스 각도 좁히기
+        else if (oppCarrier && ballDistToGoal < 12.5 && ballDistToGoal > 3.5 && Math.abs(this.ball.y - 50) < 18) {
             const hasCoverDefender = this.players.some(p =>
                 p.teamId === gk.teamId && p.position !== 'GK' &&
                 Math.abs(p.x - goalX) < ballDistToGoal + 1.5 &&
                 Math.hypot(p.x - oppCarrier.x, p.y - oppCarrier.y) < 5.5
             );
             if (!hasCoverDefender) {
-                const rawOut = goalLineX + (this.ball.x - goalLineX) * 0.22;
-                targetX = isHome ? clamp(rawOut, 3.2, 7.2) : clamp(rawOut, 92.8, 96.8);
-                stepRate = 0.15;
+                const rawOut = goalLineX + (this.ball.x - goalLineX) * 0.28;
+                targetX = isHome ? clamp(rawOut, 3.2, 8.5) : clamp(rawOut, 91.5, 96.8);
+                targetY = clamp(50 + (this.ball.y - 50) * 0.28, 40, 60);
+                stepRate = 0.22;
             }
-        } else if (ballDistToGoal < 16) {
+        }
+        // 4) 아군 공격 시 스위퍼 키퍼(SK)는 페널티 박스 끝자락까지 전진 지원
+        else if (ownHasBall && ballDistToGoal > 55) {
+            const sweepX = isSweeper ? (isHome ? 12.5 : 87.5) : (isHome ? 6.5 : 93.5);
+            targetX = sweepX;
+            stepRate = 0.14;
+        } else if (ballDistToGoal < 18) {
             targetX = isHome ? 3.8 : 96.2;
         }
 
-        // Y축도 골대 포스트 범위(44~56, 근접 시 41~59) 내에서만 침착하게 각도 유지
-        const ySpan = ballDistToGoal < 12 ? 9 : 6;
-        const yWeight = ballDistToGoal < 12 ? 0.22 : 0.14;
-        const targetY = clamp(50 + (this.ball.y - 50) * yWeight, 50 - ySpan, 50 + ySpan);
-
-        gk.vx *= 0.25; gk.vy *= 0.25;
-        gk.x += (targetX - gk.x) * stepRate + gk.vx;
-        gk.y += (targetY - gk.y) * 0.20 + gk.vy;
+        gk.vx = (targetX - gk.x) * stepRate;
+        gk.vy = (targetY - gk.y) * Math.max(stepRate, 0.24);
+        const maxGkSpd = shotComingToMe ? 1.9 : 1.15;
+        const gkSpd = Math.hypot(gk.vx, gk.vy);
+        if (gkSpd > maxGkSpd) {
+            gk.vx = (gk.vx / gkSpd) * maxGkSpd;
+            gk.vy = (gk.vy / gkSpd) * maxGkSpd;
+        }
+        gk.x += gk.vx;
+        gk.y += gk.vy;
+        gk.facing = Math.atan2(this.ball.y - gk.y, this.ball.x - gk.x);
     }
 
     // ═══════════════════════════════════════════════════════════════
@@ -4823,7 +5114,8 @@ class RealSoccerEngine {
             }
         }
 
-        // 1) FW DEFENSE (공격수: 전담 압박자 또는 즉각 재압박 윈도우 내 근접 공격수는 압박, 나머지는 대형 유지)
+        // 1) FW DEFENSE (공격수: 전담 압박자/재압박자는 골사이드 압박, 나머지는 볼사이드 횡적 압축 대형 유지)
+        const ballSideShiftY = clamp((ballY - 50) * 0.40, -17, 17);
         if (p.position === 'FW') {
             p.burstTimer = 0; p._fwMode = 'shadow'; p._comingShort = false;
             const isCentralST = ['ST', 'CF', 'AF', 'P', 'TM', 'DLF', 'PF'].includes(p.role);
@@ -4833,23 +5125,23 @@ class RealSoccerEngine {
             if (inOurHalf) {
                 tx = isHome ? Math.min(tx, 52) : Math.max(tx, 48);
             }
-            let ty = p.slotY;
+            let ty = clamp(p.slotY + ballSideShiftY * 0.55, 8, 92);
 
             const pfActive = (p.role === 'PF' && dBall < 15);
             const cpActive = (inCounterpress && dBall < 13 && p.stamina > 35);
             if (pressIsMe || dBall < 3.6 || pfActive || cpActive) {
-                tx = ballX; ty = ballY;
+                tx = clamp(ballX - fwd * 1.1, 2, 98);
+                ty = clamp(ballY + clamp((50 - ballY) * 0.06, -1.0, 1.0), 2, 98);
                 let s = (cpActive ? 0.94 : 0.88) * clamp(sf, 0.85, 1.78);
                 this._physicsStep(p, tx, ty, s);
             } else {
-                ty += clamp((ballY - ty) * 0.20, -5, 5);
                 let s = (tSetDef.defensiveTrans === 'regroup' ? 0.48 : 0.35) * clamp(sf, 0.75, 1.45);
                 this._physicsStep(p, tx, ty, s);
             }
             return;
         }
 
-        // 2) MF DEFENSE (미드필더: 구경만 하지 않고 가장 가까운 미드필더가 볼 보유자를 압박하며, 나머지는 침투하는 상대 미드필더/공격수 밀착 마킹!)
+        // 2) MF DEFENSE (미드필더: 골사이드 압박 + 볼사이드 횡적 압축 + 침투자 밀착 마킹)
         if (p.position === 'MF') {
             p._comingShort = false;
             const isDM = ['DM', 'BWM', 'A', 'HB', 'DLP', 'ANC', 'REG'].includes(p.role) || ['CDM', 'DM'].includes(p.detailPosition);
@@ -4860,7 +5152,6 @@ class RealSoccerEngine {
             const closestMFToBall = teamMFs.slice().sort((a, b) => Math.hypot(a.x - ballX, a.y - ballY) - Math.hypot(b.x - ballX, b.y - ballY))[0];
             const isClosestMFToBall = closestMFToBall === p;
 
-            // 미드필더 수비 기본선 (DF와 적정 간격을 유지한 2선 블록)
             let baseLineX;
             if (inOwnThird) {
                 baseLineX = isDM ? (lines.dfX + fwd * 6.0) : (lines.dfX + fwd * (isAM ? 11.5 : 9.0));
@@ -4870,39 +5161,39 @@ class RealSoccerEngine {
                 baseLineX = isDM ? (lines.mfX - fwd * 3.0) : lines.mfX;
             }
 
-            // 전담 압박자이거나, 볼 바로 근처(6.5m 이내)의 가장 가까운 미드필더만 압박/견제
-            if (pressIsMe || dBall < 3.8 || (isClosestMFToBall && dBall < 6.5)) {
-                let tx = ballX - fwd * 0.8;
-                let ty = ballY;
+            if (pressIsMe || dBall < 3.8 || (isClosestMFToBall && dBall < 7.5)) {
+                // 골사이드 쟈키(Jockey) 각도로 압박: 공과 골문 사이를 막으며 측면으로 유도
+                let tx = ballX - fwd * 1.3;
+                let ty = ballY + clamp((50 - ballY) * 0.08, -1.2, 1.2);
                 let ms = 0.88 * clamp(sf, 0.85, 1.82);
                 this._physicsStep(p, clamp(tx, 4, 96), clamp(ty, 4, 96), ms);
                 return;
             }
 
-            // 내 수비 구역 근처로 침투하거나 패스를 받으려는 상대 선수(MF/FW)가 있으면 일정 간격을 두고 견제 마킹
             const oppRunner = this.players.filter(o =>
                 o.teamId !== tid && o.position !== 'GK' && o !== owner &&
-                Math.abs(o.x - baseLineX) < 13 && Math.abs(o.y - p.slotY) < 14
+                Math.abs(o.x - baseLineX) < 14 && Math.abs(o.y - (p.slotY + ballSideShiftY * 0.5)) < 16
             ).sort((a, b) => Math.hypot(a.x - p.x, a.y - p.y) - Math.hypot(b.x - p.x, b.y - p.y))[0];
 
             if (oppRunner) {
-                const tx = isHome ? clamp(oppRunner.x - 3.0, 8, 86) : clamp(oppRunner.x + 3.0, 14, 92);
-                const ty = clamp(p.slotY * 0.25 + oppRunner.y * 0.75, 6, 94);
+                const tx = isHome ? clamp(oppRunner.x - 2.8, 8, 86) : clamp(oppRunner.x + 2.8, 14, 92);
+                const ty = clamp(p.slotY * 0.20 + oppRunner.y * 0.80, 6, 94);
                 const isRunnerBursting = oppRunner._fwMode === 'burst' || oppRunner.burstTimer > 0 || oppRunner === this.ball.intendedReceiver;
-                const ms = (isRunnerBursting ? 0.88 : 0.68) * clamp(sf, 0.80, 1.75);
+                const ms = (isRunnerBursting ? 0.90 : 0.70) * clamp(sf, 0.80, 1.75);
                 this._physicsStep(p, tx, ty, ms);
                 return;
             }
 
             let tx = baseLineX;
-            let ty = p.slotY + clamp((ballY - p.slotY) * 0.30, -8, 8);
+            // 실제 축구 횡적 압축: 볼 쪽으로 팀 전체 미드필드 블록이 최대 ±15유닛 이동
+            let ty = clamp(p.slotY + ballSideShiftY * 0.85, 8, 92);
             const caughtBehind = isHome ? (p.x > ballX + 3) : (p.x < ballX - 3);
-            let moveSpd = (caughtBehind ? 0.94 : (inOurHalf ? 0.72 : 0.56)) * clamp(sf, 0.78, 1.65);
-            this._physicsStep(p, clamp(tx, 4, 96), clamp(ty, 4, 96), moveSpd);
+            let moveSpd = (caughtBehind ? 0.94 : (inOurHalf ? 0.72 : 0.58)) * clamp(sf, 0.78, 1.65);
+            this._physicsStep(p, clamp(tx, 4, 96), ty, moveSpd);
             return;
         }
 
-        // 3) DF DEFENSE (침투자를 따라가되, 수비 라인과 커버 공간을 우선)
+        // 3) DF DEFENSE (버그 수정: dead-code였던 침투 추적/대인 마킹 복구 + 볼사이드 횡적 압축)
         if (p.position === 'DF') {
             const isCB = ['CD', 'BPD', 'NCB', 'LIB'].includes(p.role) || ['CB', 'SW'].includes(p.detailPosition);
             const isFB_role = ['FB', 'WB', 'CWB', 'IWB'].includes(p.role) || ['LB', 'RB', 'LWB', 'RWB'].includes(p.detailPosition);
@@ -4910,119 +5201,108 @@ class RealSoccerEngine {
             const oppTid = tid === 'home' ? 'away' : 'home';
             const isOppCounter = this._phase[oppTid] === 'counter';
             const caughtBehind = isHome ? (p.x > ballX + 2) : (p.x < ballX - 2);
-            const opponentHasBall = owner && owner.teamId !== tid;
-            const defensiveRetreat = opponentHasBall || isOppCounter ||
-                (this.ball.state === BallState.IN_FLIGHT && this.ball.lastOwner && this.ball.lastOwner.teamId !== tid);
-            if (defensiveRetreat) p._isTrackingRunner = false;
+            const emergencyRetreat = isOppCounter && caughtBehind;
 
             let tx = lines.dfX;
             if (isFB_role) tx += fwd * 1.5;
-            let ty = p.slotY;
-            let ms = 0.56 * clamp(sf, 0.78, 1.6);
+            let ty = clamp(p.slotY + ballSideShiftY * 0.72, 6, 94);
+            let ms = 0.58 * clamp(sf, 0.78, 1.6);
 
             if (isCB) {
                 const isLeftCB = p.slotY < 50;
-                // 페널티 박스 및 위험 지역에서 볼 캐리어가 가까우면 즉시 압박/차단
-                if ((inOwnThird && dBall < 6.5 && pressIsMe) || dBall < 4.2) {
-                    p._isTrackingRunner = !defensiveRetreat;
-                    tx = ballX - fwd * 1.0;
-                    ty = ballY;
-                    ms = 0.94 * clamp(sf, 0.88, 1.88);
+                // 위험 지역에서 볼 캐리어가 가까우면 골사이드 각도로 즉시 압박/차단
+                if ((inOwnThird && dBall < 7.2 && pressIsMe) || dBall < 4.4) {
+                    p._isTrackingRunner = true;
+                    tx = ballX - fwd * 1.4;
+                    ty = ballY + clamp((50 - ballY) * 0.10, -1.2, 1.2);
+                    ms = 0.95 * clamp(sf, 0.88, 1.88);
                 } else {
                     const oppFW = this._findMarkTargetForDF(p, 'FW');
                     if (oppFW) {
-                        p._isTrackingRunner = !defensiveRetreat;
                         const isReceivingFlight = oppFW === this.ball.intendedReceiver && this.ball.state === BallState.IN_FLIGHT && this.ball.targetPos;
                         const isPenetrating = isReceivingFlight || oppFW._fwMode === 'burst' || oppFW.burstTimer > 0 ||
                             (isHome ? oppFW.x < lines.dfX + 10 : oppFW.x > lines.dfX - 10) ||
-                            inOwnThird || isOppCounter;
+                            inOwnThird;
                         const refX = isReceivingFlight ? (oppFW.x * 0.35 + this.ball.targetPos.x * 0.65) : oppFW.x;
                         const refY = isReceivingFlight ? (oppFW.y * 0.35 + this.ball.targetPos.y * 0.65) : oppFW.y;
-                        // 일반 상황에서는 골사이드 4.2m 쿠션 간격을 두어 공격수와 과도하게 붙지 않도록 유지 (박스 안/공 비행 중엔 2.8m)
-                        const markGap = (inOwnThird || this.ball.state === BallState.IN_FLIGHT) ? 2.8 : 4.2;
+                        const markGap = (inOwnThird || this.ball.state === BallState.IN_FLIGHT) ? 2.4 : 3.6;
                         const markX = isHome ? (refX - markGap) : (refX + markGap);
-                        const stepUpCap = isHome ? Math.max(lines.dfX + 16, 52) : Math.min(lines.dfX - 16, 48);
-                        // [5단계] 오프사이드 라인 개선: 공과 골대 사이(Goal-side) 우선 확보 및 무작정 맨마킹 방지
+                        const stepUpCap = isHome ? Math.max(lines.dfX + 14, 52) : Math.min(lines.dfX - 14, 48);
                         const isBallAirborne = this.ball.state === BallState.IN_FLIGHT;
-                        const attackerIsAheadOfLine = isHome ? (refX < lines.dfX - 1.5) : (refX > lines.dfX + 1.5);
+                        const attackerBehindLine = isHome ? (refX < lines.dfX - 1.5) : (refX > lines.dfX + 1.5);
 
-                        if (isPenetrating && isBallAirborne && !defensiveRetreat) {
+                        if ((isPenetrating && (isBallAirborne || attackerBehindLine || inOwnThird)) && !emergencyRetreat) {
+                            // 실제 침투 공격수 밀착 골사이드 추적!
                             p._isTrackingRunner = true;
-                            tx = isHome ? clamp(markX, 4.2, stepUpCap) : clamp(markX, stepUpCap, 95.8);
-                            ty = clamp(p.slotY * 0.35 + refY * 0.65, 12, 88);
-                            ms = 0.82 * clamp(sf, 0.88, 1.75);
-                        } else if (isPenetrating && !attackerIsAheadOfLine && !defensiveRetreat) {
+                            tx = isHome ? clamp(markX, 4.5, stepUpCap) : clamp(markX, stepUpCap, 95.5);
+                            ty = clamp(p.slotY * 0.25 + refY * 0.75, 12, 88);
+                            ms = 0.88 * clamp(sf, 0.88, 1.82);
+                        } else if (isPenetrating && !emergencyRetreat) {
+                            // 라인 앞에서 견제하며 오프사이드 라인/공간 컨트롤
                             p._isTrackingRunner = false;
-                            const holdX = isHome ? Math.max(lines.dfX, markX) : Math.min(lines.dfX, markX);
-                            tx = isHome ? clamp(holdX, lines.dfX - 3.0, lines.dfX + 4.0) : clamp(holdX, lines.dfX - 4.0, lines.dfX + 3.0);
-                            ty = clamp(p.slotY * 0.50 + refY * 0.50, 14, 86);
-                            ms = 0.72 * clamp(sf, 0.82, 1.6);
+                            const holdX = isHome ? Math.max(lines.dfX - 2.0, markX) : Math.min(lines.dfX + 2.0, markX);
+                            tx = isHome ? clamp(holdX, lines.dfX - 3.5, lines.dfX + 5.0) : clamp(holdX, lines.dfX - 5.0, lines.dfX + 3.5);
+                            ty = clamp(p.slotY * 0.40 + refY * 0.60, 14, 86);
+                            ms = 0.74 * clamp(sf, 0.82, 1.62);
                         } else {
+                            // 역습 뒤공간 커버 후퇴
                             p._isTrackingRunner = false;
                             const retreatX = isHome ? Math.min(lines.dfX, ballX - 4.0) : Math.max(lines.dfX, ballX + 4.0);
                             tx = isHome ? clamp(retreatX, 8, 46) : clamp(retreatX, 54, 92);
-                            ty = clamp(p.slotY * 0.60 + refY * 0.40, 16, 84);
-                            ms = 0.90 * clamp(sf, 0.85, 1.85);
+                            ty = clamp(p.slotY * 0.45 + refY * 0.35 + (50 + ballSideShiftY * 0.6) * 0.20, 16, 84);
+                            ms = 0.92 * clamp(sf, 0.85, 1.85);
                         }
                     } else {
-                        ty = isLeftCB ? clamp(ty, 34, 46) : clamp(ty, 54, 66);
+                        ty = clamp((isLeftCB ? 40 : 60) + ballSideShiftY * 0.65, 22, 78);
                         if (caughtBehind || isOppCounter) {
                             ms = 0.90 * clamp(sf, 0.85, 1.8);
                         }
                     }
                 }
 
-                // 마킹 타겟이 없을 때만 CB 간 기본 간격 유지 (대인 마킹 중에는 억지로 떼어놓지 않음!)
                 if (!p._isTrackingRunner) {
                     const otherCB = tidDFs.filter(q => q !== p && (['CD', 'BPD', 'NCB', 'LIB'].includes(q.role) || ['CB', 'SW'].includes(q.detailPosition)));
                     for (const o of otherCB) {
                         const dY = ty - o.y; const a = Math.abs(dY); const s = dY >= 0 ? 1 : -1;
-                        if (a < 10) ty = o.y + s * 10;
+                        if (a < 8.5) ty = o.y + s * 8.5;
                     }
                 }
             } else if (isFB_role) {
-                // [FB 규율] 측면 윙어/공격수가 침투하면 수비라인 제한 없이 끝까지 따라붙어 마킹!
-                const sameSide = (p.slotY < 50 && ballY < 44) || (p.slotY > 50 && ballY > 56);
-                if ((sameSide && pressIsMe && dBall < 9.0) || dBall < 4.5) {
+                const isLeftFB = p.slotY < 50;
+                const sameSide = (isLeftFB && ballY < 46) || (!isLeftFB && ballY > 54);
+                if ((sameSide && pressIsMe && dBall < 10.0) || dBall < 4.5) {
                     p._isTrackingRunner = true;
-                    tx = ballX - fwd * 1.0;
-                    ty = clamp(ballY, p.slotY < 50 ? 4 : 58, p.slotY < 50 ? 42 : 96);
-                    ms = 0.94 * clamp(sf, 0.86, 1.86);
+                    tx = ballX - fwd * 1.4;
+                    ty = clamp(ballY + clamp((50 - ballY) * 0.08, -1.2, 1.2), isLeftFB ? 3 : 54, isLeftFB ? 46 : 97);
+                    ms = 0.95 * clamp(sf, 0.86, 1.86);
                 } else {
                     const oppW = this._findMarkTargetForDF(p, 'wide');
-                    if (oppW) {
+                    if (oppW && sameSide) {
                         const isReceivingFlight = oppW === this.ball.intendedReceiver && this.ball.state === BallState.IN_FLIGHT && this.ball.targetPos;
                         const refX = isReceivingFlight ? (oppW.x * 0.35 + this.ball.targetPos.x * 0.65) : oppW.x;
                         const refY = isReceivingFlight ? (oppW.y * 0.35 + this.ball.targetPos.y * 0.65) : oppW.y;
-                        const markGapW = (inOwnThird || this.ball.state === BallState.IN_FLIGHT) ? 2.8 : 4.2;
+                        const markGapW = (inOwnThird || this.ball.state === BallState.IN_FLIGHT) ? 2.4 : 3.6;
                         const markX = isHome ? (refX - markGapW) : (refX + markGapW);
-                        const stepUpCap = isHome ? Math.max(lines.dfX + 16, 52) : Math.min(lines.dfX - 16, 48);
+                        const stepUpCap = isHome ? Math.max(lines.dfX + 14, 52) : Math.min(lines.dfX - 14, 48);
                         const isThreat = isReceivingFlight || oppW._fwMode === 'burst' || oppW.burstTimer > 0 ||
-                            (isHome ? oppW.x < lines.dfX + 10 : oppW.x > lines.dfX - 10) ||
-                            inOwnThird || isOppCounter;
-                        const isBallAirborne = this.ball.state === BallState.IN_FLIGHT;
-                        const attackerIsAheadOfLine = isHome ? (refX < lines.dfX - 1.5) : (refX > lines.dfX + 1.5);
+                            (isHome ? oppW.x < lines.dfX + 10 : oppW.x > lines.dfX - 10) || inOwnThird;
 
-                        if ((isThreat || caughtBehind) && isBallAirborne && !defensiveRetreat) {
+                        if ((isThreat || caughtBehind) && !emergencyRetreat) {
                             p._isTrackingRunner = true;
-                            tx = isHome ? clamp(markX, 4.2, stepUpCap) : clamp(markX, stepUpCap, 95.8);
-                            ty = clamp(p.slotY * 0.30 + refY * 0.70, p.slotY < 50 ? 4 : 54, p.slotY < 50 ? 46 : 96);
-                            ms = 0.76 * clamp(sf, 0.86, 1.72);
-                        } else if ((isThreat || caughtBehind) && !attackerIsAheadOfLine && !defensiveRetreat) {
-                            p._isTrackingRunner = false;
-                            const holdX = isHome ? Math.max(lines.dfX, markX) : Math.min(lines.dfX, markX);
-                            tx = isHome ? clamp(holdX, lines.dfX - 3.0, lines.dfX + 4.0) : clamp(holdX, lines.dfX - 4.0, lines.dfX + 3.0);
-                            ty = clamp(p.slotY * 0.45 + refY * 0.55, p.slotY < 50 ? 6 : 56, p.slotY < 50 ? 42 : 94);
-                            ms = 0.70 * clamp(sf, 0.82, 1.6);
+                            tx = isHome ? clamp(markX, 4.5, stepUpCap) : clamp(markX, stepUpCap, 95.5);
+                            ty = clamp(p.slotY * 0.20 + refY * 0.80, isLeftFB ? 4 : 52, isLeftFB ? 48 : 96);
+                            ms = 0.86 * clamp(sf, 0.86, 1.80);
                         } else {
                             p._isTrackingRunner = false;
                             const retreatX = isHome ? Math.min(lines.dfX, ballX - 4.0) : Math.max(lines.dfX, ballX + 4.0);
                             tx = isHome ? clamp(retreatX, 8, 46) : clamp(retreatX, 54, 92);
-                            ty = clamp(p.slotY * 0.55 + refY * 0.45, p.slotY < 50 ? 6 : 56, p.slotY < 50 ? 42 : 94);
+                            ty = clamp(p.slotY * 0.45 + refY * 0.55, isLeftFB ? 6 : 54, isLeftFB ? 46 : 94);
                             ms = 0.90 * clamp(sf, 0.85, 1.82);
                         }
                     } else {
-                        ty = p.slotY < 50 ? 16 : 84;
+                        // 반대편(약측) 풀백은 측면 터치라인에 멍하니 서 있지 않고 박스/하프스페이스 안쪽으로 좁혀 들어옴(Tuck-in)
+                        const tuckY = isLeftFB ? clamp(16 + Math.max(0, ballSideShiftY) * 1.1, 14, 38) : clamp(84 + Math.min(0, ballSideShiftY) * 1.1, 62, 86);
+                        ty = tuckY;
                         if (caughtBehind || isOppCounter) {
                             ms = 0.90 * clamp(sf, 0.85, 1.8);
                         }
@@ -5030,7 +5310,7 @@ class RealSoccerEngine {
                 }
             }
 
-            this._physicsStep(p, clamp(tx, 4, 96), clamp(ty, 3, 97), ms);
+            this._physicsStep(p, clamp(tx, 3.5, 96.5), clamp(ty, 3, 97), ms);
             return;
         }
     }
@@ -5097,45 +5377,85 @@ class RealSoccerEngine {
     }
 
     // ─────────────────────────────────────────────────────────────
-    //  PHYSICS + COLLISION V3 (REALISTIC SPRINT SPEED & CLEAN TEMPO)
+    //  PHYSICS + COLLISION V4 (TURNING INERTIA, FACING, ATHLETIC SPRINT)
     // ─────────────────────────────────────────────────────────────
     _physicsStep(p, desiredX, desiredY, accel) {
         const accelEff = clamp(accel, 0.15, 2.2);
-        const dx = clamp(desiredX - p.x, -24, 24);
-        const dy = clamp(desiredY - p.y, -18, 18);
-        // [민첩한 달리기 가속도] 선수들이 기민하게 반응하고 시원하게 달림
-        const dvx = dx * accelEff * 0.070;
-        const dvy = dy * accelEff * 0.070;
-        p.vx = p.vx * 0.55 + dvx;
-        p.vy = p.vy * 0.55 + dvy;
-        // 최고 달리기 속도 정상화: 일반 조깅(0.8), 전력 질주/치달(1.4~1.85)
-        const maxSpd = 0.82 + accelEff * 0.65;
-        const spd = Math.hypot(p.vx, p.vy);
-        if (spd > maxSpd) {
-            const s = maxSpd / (spd || 1);
-            p.vx *= s;
-            p.vy *= s;
+        const dx = desiredX - p.x;
+        const dy = desiredY - p.y;
+        const dist = Math.hypot(dx, dy);
+
+        // 1) 진행 방향(facing) 부드러운 회전 + 급선회 감속
+        if (dist > 0.35) {
+            const targetAngle = Math.atan2(dy, dx);
+            const curFacing = Number.isFinite(p.facing) ? p.facing : targetAngle;
+            let diff = targetAngle - curFacing;
+            while (diff > Math.PI) diff -= Math.PI * 2;
+            while (diff < -Math.PI) diff += Math.PI * 2;
+            const agility = (this.getEffectiveStat(p, 'dribble') || 70) / 100;
+            const maxTurn = 0.36 + agility * 0.24; // 민첩성 높을수록 빠른 턴
+            const turnStep = clamp(diff, -maxTurn, maxTurn);
+            p.facing = curFacing + turnStep;
+
+            // 방향 전환 각도가 클수록 추진력/최고속도 감속 (180도 즉각 역주행 방지)
+            const absDiff = Math.abs(diff);
+            const turnFactor = absDiff > 1.2 ? 0.58 : (absDiff > 0.6 ? 0.78 : 1.0);
+
+            // 거리 비례 스프링이 아닌, 일정 가속 + 목표 근접 시 부드러운 감속 브레이킹
+            const ux = dx / dist;
+            const uy = dy / dist;
+            const brakeScale = dist < 2.4 ? (dist / 2.4) : 1.0;
+            const thrust = (0.28 + accelEff * 0.24) * brakeScale * turnFactor;
+            const inertia = absDiff > 1.3 ? 0.56 : 0.72;
+            p.vx = p.vx * inertia + ux * thrust;
+            p.vy = p.vy * inertia + uy * thrust;
+
+            const maxSpd = (0.78 + accelEff * 0.62) * (0.78 + 0.22 * turnFactor);
+            const spd = Math.hypot(p.vx, p.vy);
+            if (spd > maxSpd) {
+                const s = maxSpd / (spd || 1);
+                p.vx *= s;
+                p.vy *= s;
+            }
+            if (spd > 0.95) {
+                p._sprintLoad = (p._sprintLoad || 0) + (spd - 0.95) * 0.045;
+            }
+        } else {
+            // 목표점 도착 시 자연스러운 감속 정지
+            p.vx *= 0.55;
+            p.vy *= 0.55;
+            if (Math.hypot(p.vx, p.vy) < 0.03) { p.vx = 0; p.vy = 0; }
+            // 멈춰 있을 때는 공 쪽을 바라봄
+            const bdx = this.ball.x - p.x;
+            const bdy = this.ball.y - p.y;
+            if (Math.hypot(bdx, bdy) > 0.5) {
+                const lookAng = Math.atan2(bdy, bdx);
+                let ldiff = lookAng - (Number.isFinite(p.facing) ? p.facing : lookAng);
+                while (ldiff > Math.PI) ldiff -= Math.PI * 2;
+                while (ldiff < -Math.PI) ldiff += Math.PI * 2;
+                p.facing = (Number.isFinite(p.facing) ? p.facing : lookAng) + clamp(ldiff, -0.35, 0.35);
+            }
         }
+
         p.x += p.vx;
         p.y += p.vy;
-        // ONLY clamp for PITCH BOUNDARIES. Position band enforcement done via desiredX only!
-        if (p.x < 2) { p.x = 2; if (p.vx < 0) p.vx *= 0.25; }
-        if (p.x > 98) { p.x = 98; if (p.vx > 0) p.vx *= 0.25; }
-        if (p.y < 2) { p.y = 2; if (p.vy < 0) p.vy *= 0.25; }
-        if (p.y > 98) { p.y = 98; if (p.vy > 0) p.vy *= 0.25; }
+        // 피치 경계 클램핑 (0~100 = 실제 흰색 라인 내부)
+        if (p.x < 1.2) { p.x = 1.2; if (p.vx < 0) p.vx *= 0.2; }
+        if (p.x > 98.8) { p.x = 98.8; if (p.vx > 0) p.vx *= 0.2; }
+        if (p.y < 1.2) { p.y = 1.2; if (p.vy < 0) p.vy *= 0.2; }
+        if (p.y > 98.8) { p.y = 98.8; if (p.vy > 0) p.vy *= 0.2; }
     }
 
     _resolveTeammateCollisions() {
-        // [동네축구 뭉침 방지] 같은 팀 선수 간 최소 4.5, 상대 팀 선수 간에도 최소 2.6 간격 유지 (볼 경합자 제외)
-        const MIN_TEAM = 4.5;
-        const MIN_OPP = 2.6;
+        // 부드러운 간격 유지 (자석 반발 현상 제거: 기존 4.5/0.55 -> 2.8/0.22)
+        const MIN_TEAM = 2.8;
+        const MIN_OPP = 1.9;
         const owner = this.ball.owner;
         for (let i = 0; i < this.players.length; i++) {
             for (let j = i + 1; j < this.players.length; j++) {
                 const a = this.players[i], b = this.players[j];
                 if (a.position === 'GK' || b.position === 'GK') continue;
                 const sameTeam = a.teamId === b.teamId;
-                // 볼 캐리어와 상대 수비수의 직접 경합은 밀어내지 않음
                 if (!sameTeam && (a === owner || b === owner)) continue;
                 const minDist = sameTeam ? MIN_TEAM : MIN_OPP;
                 const dx = b.x - a.x, dy = b.y - a.y;
@@ -5144,20 +5464,19 @@ class RealSoccerEngine {
                     const overlap = minDist - d;
                     const nx = dx / d, ny = dy / d;
                     if (sameTeam) {
-                        a.x -= nx * overlap * 0.45;
-                        a.y -= ny * overlap * 0.55;
-                        b.x += nx * overlap * 0.45;
-                        b.y += ny * overlap * 0.55;
+                        a.x -= nx * overlap * 0.22;
+                        a.y -= ny * overlap * 0.24;
+                        b.x += nx * overlap * 0.22;
+                        b.y += ny * overlap * 0.24;
                     } else {
-                        // 상대 선수 간 신체 충돌 시 피지컬이 높을수록 덜 밀려남
                         const pA = Math.max(20, this.getEffectiveStat(a, 'physical'));
                         const pB = Math.max(20, this.getEffectiveStat(b, 'physical'));
-                        const pushA = 0.50 * (pB / (pA + pB));
-                        const pushB = 0.50 * (pA / (pA + pB));
+                        const pushA = 0.32 * (pB / (pA + pB));
+                        const pushB = 0.32 * (pA / (pA + pB));
                         a.x -= nx * overlap * pushA;
-                        a.y -= ny * overlap * pushA * 1.2;
+                        a.y -= ny * overlap * pushA;
                         b.x += nx * overlap * pushB;
-                        b.y += ny * overlap * pushB * 1.2;
+                        b.y += ny * overlap * pushB;
                     }
                 }
             }
@@ -5168,31 +5487,20 @@ class RealSoccerEngine {
     //  DEFENSIVE LINES + OFFSIDE (SMOOTH)
     // ─────────────────────────────────────────────────────────────
     _adjustDefensiveLines() {
-        // Defensive line height enforcement for CBs: 침투 공격수를 대인 마킹 중인 CB는 억지로 라인으로 끌어당기거나 떼어놓지 않음!
         for (const tid of ['home', 'away']) {
             const cbs = this.players.filter(p => p.teamId === tid && p.position === 'DF' && (['CD', 'BPD', 'NCB', 'LIB'].includes(p.role) || ['CB', 'SW'].includes(p.detailPosition)));
             if (cbs.length < 2) continue;
             const xs = cbs.map(q => q.x);
             const mean = xs.reduce((a, b) => a + b, 0) / xs.length;
-            const maxDev = 5.0; // [5단계] CB 라인 통솔 및 오프사이드 트랩 유지 강화 (8 -> 5)
+            const maxDev = 6.5;
             const lines = this._getTeamBlockLines(tid);
             for (const cb of cbs) {
                 if (cb._isTrackingRunner) continue;
                 if (Math.abs(cb.x - mean) > maxDev) {
-                    cb.x += (mean - cb.x) * 0.08;
+                    cb.x += (mean - cb.x) * 0.04;
                 }
                 if (!lines.haveBall) {
-                    cb.x += (lines.dfX - cb.x) * 0.14;
-                }
-            }
-            cbs.sort((a, b) => a.y - b.y);
-            const cb1 = cbs[0], cb2 = cbs[1];
-            if (!cb1._isTrackingRunner && !cb2._isTrackingRunner) {
-                const dy = cb2.y - cb1.y;
-                if (dy < 12) {
-                    const push = (12 - dy) * 0.5;
-                    cb1.y -= push * 0.12;
-                    cb2.y += push * 0.12;
+                    cb.x += (lines.dfX - cb.x) * 0.05;
                 }
             }
         }
