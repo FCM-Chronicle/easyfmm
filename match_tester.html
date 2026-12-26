@@ -227,10 +227,11 @@
             font-weight: bold;
         }
 
-        /* 2D 캔버스 피치 */
+        /* 2D 캔버스 피치 (실제 축구장 비율 105:68) */
         #pitchCanvas {
             width: 100%;
-            height: 380px;
+            aspect-ratio: 105 / 68;
+            height: auto;
             background: #19461f;
             border-radius: 8px;
             border: 2px solid #2d6b35;
@@ -374,6 +375,14 @@
         <div>
             <div class="card">
                 <div class="controls-grid">
+                    <div class="control-group" style="grid-column: 1 / -1;">
+                        <label>매치 엔진 선택 (V3 / V4 / V5 비교)</label>
+                        <select id="engineSelect">
+                            <option value="v5" selected>V5 실시간 물리 엔진 (0.25초 슬라이스 · 105×68m · 5단계 파이프라인)</option>
+                            <option value="v4">V4 엔진 (유틸리티 AI)</option>
+                            <option value="v3">V3 기존 엔진 (deepenTactic.js)</option>
+                        </select>
+                    </div>
                     <div class="control-group">
                         <label>홈 팀 (Home)</label>
                         <select id="homeTeamSelect"></select>
@@ -397,12 +406,12 @@
                     <button class="btn-action" id="btnPauseMatch">⏸ 일시정지</button>
                     <button class="btn-danger" id="btnInstantMatch">⚡ 90분 즉시 완료</button>
                     
-                    <div style="display: flex; gap: 4px; margin-left: auto;">
-                        <button class="btn-action speed-btn" data-speed="1">1x</button>
-                        <button class="btn-action speed-btn" data-speed="3">3x</button>
-                        <button class="btn-action speed-btn active" data-speed="8">8x</button>
-                        <button class="btn-action speed-btn" data-speed="25">25x</button>
-                    </div>
+                <div style="display: flex; gap: 4px; margin-left: auto;">
+                    <button class="btn-action speed-btn active" data-speed="1">1x</button>
+                    <button class="btn-action speed-btn" data-speed="3">3x</button>
+                    <button class="btn-action speed-btn" data-speed="8">8x</button>
+                    <button class="btn-action speed-btn" data-speed="25">25x</button>
+                </div>
                 </div>
 
                 <!-- 실시간 스코어보드 -->
@@ -421,8 +430,8 @@
                     </div>
                 </div>
 
-                <!-- 2D 피치 캔버스 -->
-                <canvas id="pitchCanvas" width="800" height="450"></canvas>
+                <!-- 2D 피치 캔버스 (105:68 실제 비율) -->
+                <canvas id="pitchCanvas" width="840" height="544"></canvas>
 
                 <!-- 실시간 텍스트 중계 피드 -->
                 <div class="commentary-box" id="commentaryFeed">
@@ -540,13 +549,31 @@
     <script src="tactics.js"></script>
     <script src="matchTuning.js"></script>
     <script src="deepenTactic.js"></script>
+    <script src="matchEngineV4.js"></script>
+    <script src="matchEngineV5.js"></script>
 
     <script>
         // --- 1. 기본 초기화 및 옵션 채우기 ---
+        const engineSelect = document.getElementById('engineSelect');
         const homeSelect = document.getElementById('homeTeamSelect');
         const awaySelect = document.getElementById('awayTeamSelect');
         const homeTacticSelect = document.getElementById('homeTacticSelect');
         const awayTacticSelect = document.getElementById('awayTacticSelect');
+
+        function createSelectedEngine(s1, s2, hTactic, aTactic) {
+            if (engineSelect && engineSelect.value === 'v5' && typeof MatchEngineV5 !== 'undefined') {
+                return new MatchEngineV5(s1, s2, hTactic, aTactic);
+            }
+            if (engineSelect && engineSelect.value === 'v4' && typeof MatchEngineV4 !== 'undefined') {
+                return new MatchEngineV4(s1, s2, hTactic, aTactic);
+            }
+            return new RealSoccerEngine(s1, s2, hTactic, aTactic);
+        }
+
+        // V5 전용 틱 간격: 부드러운 0.25초 슬라이스 유지하면서 1경기 실축 득점량 확보 (2배 밀도)
+        function getSimTickStep() {
+            return (engineSelect && engineSelect.value === 'v5') ? 2 : 4;
+        }
 
         // 팀 옵션 채우기
         const teamKeys = (typeof allTeams !== 'undefined') ? Object.keys(allTeams) : [];
@@ -721,29 +748,47 @@
                 const px = 20 + (p.x / 100) * (w - 40);
                 const py = 20 + (p.y / 100) * (h - 40);
 
+                // 바라보는 방향(facing) 표시
+                if (typeof p.facing === 'number') {
+                    ctx.beginPath();
+                    ctx.moveTo(px, py);
+                    ctx.lineTo(px + Math.cos(p.facing) * 11, py + Math.sin(p.facing) * 11);
+                    ctx.strokeStyle = 'rgba(255,255,255,0.65)';
+                    ctx.lineWidth = 1.5;
+                    ctx.stroke();
+                }
+
                 const isHome = p.teamId === 'home';
                 ctx.beginPath();
-                ctx.arc(px, py, 7, 0, Math.PI * 2);
-                ctx.fillStyle = isHome ? '#e74c3c' : '#3498db';
+                ctx.arc(px, py, p.hasBall ? 8.5 : 7, 0, Math.PI * 2);
+                ctx.fillStyle = p.position === 'GK' ? (isHome ? '#f39c12' : '#1abc9c') : (isHome ? '#e74c3c' : '#3498db');
                 ctx.fill();
-                ctx.strokeStyle = '#ffffff';
-                ctx.lineWidth = 1.5;
+                ctx.strokeStyle = p.hasBall ? '#ffd700' : '#ffffff';
+                ctx.lineWidth = p.hasBall ? 2.2 : 1.5;
                 ctx.stroke();
 
                 // 선수 이름
                 ctx.fillStyle = '#ffffff';
                 ctx.font = '10px sans-serif';
                 ctx.textAlign = 'center';
-                ctx.fillText(p.name, px, py - 9);
+                ctx.fillText(p.name, px, py - 10);
             });
 
-            // 공 그리기
+            // 공 그리기 (높이 z에 따른 그림자 & 크기 변화)
             if (snapshot.ball) {
                 const bx = 20 + (snapshot.ball.x / 100) * (w - 40);
                 const by = 20 + (snapshot.ball.y / 100) * (h - 40);
+                const bz = Math.max(0, snapshot.ball.z || 0);
+
+                if (bz > 0.15) {
+                    ctx.beginPath();
+                    ctx.arc(bx, by + bz * 1.5, 4.5, 0, Math.PI * 2);
+                    ctx.fillStyle = 'rgba(0,0,0,0.35)';
+                    ctx.fill();
+                }
 
                 ctx.beginPath();
-                ctx.arc(bx, by, 5, 0, Math.PI * 2);
+                ctx.arc(bx, by - bz * 2.2, 5 + Math.min(3, bz * 0.9), 0, Math.PI * 2);
                 ctx.fillStyle = '#ffd700';
                 ctx.fill();
                 ctx.strokeStyle = '#000000';
@@ -759,7 +804,7 @@
         let simInterval = null;
         let simMinute = 0;
         let simTick = 0;
-        let simSpeed = 8;
+        let simSpeed = 1;
         let isPaused = false;
 
         document.querySelectorAll('.speed-btn').forEach(btn => {
@@ -816,7 +861,7 @@
                 }
             };
 
-            liveEngine = new RealSoccerEngine(s1, s2, hTactic, aTactic);
+            liveEngine = createSelectedEngine(s1, s2, hTactic, aTactic);
             liveEngine.setMatchContext({
                 stadiumInfo: { attendance: 65000, stadiumName: '홈 경기장' },
                 homeTeam: hKey,
@@ -828,27 +873,84 @@
             simMinute = 0;
             simTick = 0;
             liveEngine._lastSimMin = -1;
+            prevSnap = null;
+            currSnap = null;
             isPaused = false;
             startLoop();
         }
 
+        let prevSnap = null;
+        let currSnap = null;
+        let lastStepTime = 0;
+        let rafId = null;
+
+        function interpolateSnapshots(a, b, t) {
+            if (!a || !b) return b || a;
+            // 큰 리셋(킥오프 등)일 때는 보간 스킵
+            if (Math.hypot(b.ball.x - a.ball.x, b.ball.y - a.ball.y) > 25) return b;
+            const lerp = (x, y) => x + (y - x) * t;
+            const players = b.players.map((bp, i) => {
+                const ap = a.players[i];
+                if (!ap || ap.id !== bp.id || Math.hypot(bp.x - ap.x, bp.y - ap.y) > 18) return bp;
+                let df = (typeof bp.facing === 'number' && typeof ap.facing === 'number') ? (bp.facing - ap.facing) : 0;
+                while (df > Math.PI) df -= Math.PI * 2;
+                while (df < -Math.PI) df += Math.PI * 2;
+                return Object.assign({}, bp, {
+                    x: lerp(ap.x, bp.x),
+                    y: lerp(ap.y, bp.y),
+                    facing: (typeof ap.facing === 'number') ? (ap.facing + df * t) : bp.facing
+                });
+            });
+            return Object.assign({}, b, {
+                ball: {
+                    x: lerp(a.ball.x, b.ball.x),
+                    y: lerp(a.ball.y, b.ball.y),
+                    z: lerp(a.ball.z || 0, b.ball.z || 0),
+                    state: b.ball.state
+                },
+                players
+            });
+        }
+
+        function startRenderLoop() {
+            if (rafId) cancelAnimationFrame(rafId);
+            const draw = (now) => {
+                if (!liveEngine) { rafId = null; return; }
+                const stepMs = Math.max(4, Math.floor(80 / simSpeed));
+                const alpha = isPaused ? 1 : Math.min(1, Math.max(0, (now - lastStepTime) / stepMs));
+                if (currSnap) renderPitch(interpolateSnapshots(prevSnap, currSnap, alpha));
+                if (simMinute < 90 || !isPaused) {
+                    rafId = requestAnimationFrame(draw);
+                }
+            };
+            rafId = requestAnimationFrame(draw);
+        }
+
         function startLoop() {
             const delay = Math.max(4, Math.floor(80 / simSpeed));
+            lastStepTime = performance.now();
+            if (!currSnap && liveEngine) {
+                currSnap = liveEngine.getSnapshot();
+                prevSnap = currSnap;
+            }
+            startRenderLoop();
             simInterval = setInterval(() => {
-                if (isPaused) return;
+                if (isPaused) { lastStepTime = performance.now(); return; }
 
                 const isNewMinute = (simMinute !== liveEngine._lastSimMin);
                 if (isNewMinute) liveEngine._lastSimMin = simMinute;
 
                 const snapshot = liveEngine.update(simMinute, isNewMinute);
+                prevSnap = currSnap;
+                currSnap = snapshot;
+                lastStepTime = performance.now();
                 if (!snapshot.isCelebration && !snapshot.isSuspense) {
-                    simTick += 4;
+                    simTick += getSimTickStep();
                     if (simTick >= 60) {
                         simMinute++;
                         simTick = simTick % 60;
                     }
                 }
-                renderPitch(snapshot);
 
                 // 스코어 & 시간 업데이트
                 document.getElementById('dispMinute').textContent = `${simMinute}'`;
@@ -902,7 +1004,7 @@
                     });
                 }
                 if (!snap.isCelebration && !snap.isSuspense) {
-                    simTick += 4;
+                    simTick += getSimTickStep();
                     if (simTick >= 60) {
                         simMinute++;
                         simTick = simTick % 60;
@@ -934,7 +1036,7 @@
             for (let i = 0; i < matchCount; i++) {
                 const s1 = buildSquad(hKey);
                 const s2 = buildSquad(aKey);
-                const eng = new RealSoccerEngine(s1, s2, hTactic, aTactic);
+                const eng = createSelectedEngine(s1, s2, hTactic, aTactic);
                 eng.setMatchContext({
                     stadiumInfo: { attendance: 65000 },
                     homeTeam: hKey,
@@ -944,12 +1046,13 @@
                 });
 
                 let m = 0, sec = 0, lastM = -1;
+                const tickStep = getSimTickStep();
                 while (m < 90) {
                     const isNew = (m !== lastM);
                     if (isNew) lastM = m;
                     const snap = eng.update(m, isNew);
                     if (!snap.isCelebration && !snap.isSuspense) {
-                        sec += 4;
+                        sec += tickStep;
                         if (sec >= 60) {
                             m++;
                             sec = sec % 60;

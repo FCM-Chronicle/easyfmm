@@ -972,7 +972,9 @@ function startMatch() {
     const homeTactic = (matchData.homeTeam === gameData.selectedTeam) ? gameData.currentTactic : tacticSystem.getOpponentTactic(matchData.homeTeam);
     const awayTactic = (matchData.awayTeam === gameData.selectedTeam) ? gameData.currentTactic : tacticSystem.getOpponentTactic(matchData.awayTeam);
 
-    const engine = new RealSoccerEngine(homeSquad, awaySquad, homeTactic, awayTactic);
+    const engine = (typeof MatchEngineV5 === 'function')
+        ? new MatchEngineV5(homeSquad, awaySquad, homeTactic, awayTactic)
+        : new RealSoccerEngine(homeSquad, awaySquad, homeTactic, awayTactic);
 
     // [신규] 스타디움 및 경기 장소(홈/어웨이/관중 위압감) 컨텍스트 주입
     if (typeof engine.setMatchContext === 'function') {
@@ -1702,9 +1704,10 @@ function simulateMatch(matchData, engine) {
         // 6. 시간 업데이트
         tickCount++;
 
-        // [수정] 세리머니/골 직전 연출 중에는 시간 멈춤
+        // [수정] 세리머니/골 직전 연출 중에는 시간 멈춤 (V5 전용 2초/틱 밀도)
         if (!snapshot.isCelebration && !snapshot.isSuspense) {
-            matchData.seconds += 4;
+            const secStep = (typeof MatchEngineV5 === 'function' && engine instanceof MatchEngineV5) ? 2 : 4;
+            matchData.seconds += secStep;
             if (matchData.seconds >= 60) {
                 matchData.minute++;
                 matchData.seconds = matchData.seconds % 60; // 남은 초 이월
