@@ -50,6 +50,12 @@ class ContractSystem {
             wageMultiplier = 1.0;
         }
 
+        // [월드엔진] 행복도 반영: 불만 선수는 재계약 프리미엄 요구, 만족 선수는 소폭 완화
+        if (typeof player.happiness === 'number') {
+            if (player.happiness < 45) wageMultiplier += 0.12;
+            else if (player.happiness >= 85) wageMultiplier -= 0.04;
+        }
+
         const demandedWage = Math.max(0.3, parseFloat((currentWage * wageMultiplier).toFixed(2)));
         const wageDiff = parseFloat((demandedWage - currentWage).toFixed(2));
 
@@ -139,15 +145,28 @@ class ContractSystem {
             player.contractYears = years - 1;
 
             if (player.contractYears <= 0) {
-                // 계약 만료 -> FA 방출
+                // 방금 임대 복귀한 선수는 유저에게 재계약 기회를 주기 위해 즉시 방출 대신 1년 유예
+                if (player._justReturnedFromLoan) {
+                    delete player._justReturnedFromLoan;
+                    player.contractYears = 1;
+                    warningPlayers.push(player);
+                    continue;
+                }
+                // 계약 만료 -> FA 방출 (월드엔진 FA 풀에 등록)
                 expiredPlayers.push(player);
+                if (typeof WorldEngine !== 'undefined' && typeof WorldEngine.registerFreeAgent === 'function') {
+                    WorldEngine.registerFreeAgent(player, gameData.selectedTeam);
+                }
                 myTeam.splice(i, 1);
                 if (typeof removePlayerFromSquad === 'function') {
                     removePlayerFromSquad(player);
                 }
             } else if (player.contractYears === 1) {
+                if (player._justReturnedFromLoan) delete player._justReturnedFromLoan;
                 // 1년 남음 경고
                 warningPlayers.push(player);
+            } else if (player._justReturnedFromLoan) {
+                delete player._justReturnedFromLoan;
             }
         }
 
@@ -157,13 +176,18 @@ class ContractSystem {
             const aiTeam = teams[teamKey] || [];
             for (let i = aiTeam.length - 1; i >= 0; i--) {
                 const p = aiTeam[i];
+                if (!p || p.onLoanFrom) continue; // 임대 중인 선수는 임대팀에서 계약 만료/방출하지 않음
                 p.contractYears = (typeof p.contractYears === 'number' ? p.contractYears : 2) - 1;
                 if (p.contractYears <= 0) {
-                    if (p.rating >= 78) {
-                        // AI 핵심 선수는 2년 자가 재계약
+                    const failChance = p.rating >= 86 ? 0.06 : (p.rating >= 78 ? 0.12 : 1.0);
+                    if (p.rating >= 78 && Math.random() >= failChance) {
+                        // AI 핵심 선수는 대부분 2년 자가 재계약
                         p.contractYears = 2;
                     } else {
-                        // 노후/저성과 선수는 AI도 FA 방출
+                        // 노후/저성과 선수 및 일부 재계약 결렬 핵심 선수는 FA 풀 등록
+                        if (typeof WorldEngine !== 'undefined' && typeof WorldEngine.registerFreeAgent === 'function' && p.rating >= 64) {
+                            WorldEngine.registerFreeAgent(p, teamKey);
+                        }
                         aiTeam.splice(i, 1);
                     }
                 }

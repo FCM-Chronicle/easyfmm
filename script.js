@@ -2977,10 +2977,33 @@ function calculatePlayerWage(player) {
     return Math.max(0.25, parseFloat((base * ageModifier).toFixed(2)));
 }
 
-// [신규] 팀 전체 주급 총합 계산
+// [신규] 팀 전체 주급 총합 계산 (임대 주급 분담 반영)
 function calculateTotalWages() {
     if (!gameData.selectedTeam || !teams[gameData.selectedTeam]) return 0;
-    const total = teams[gameData.selectedTeam].reduce((sum, p) => sum + calculatePlayerWage(p), 0);
+    const activeLoans = (gameData.world && Array.isArray(gameData.world.activeLoans)) ? gameData.world.activeLoans : [];
+
+    const totalInRoster = teams[gameData.selectedTeam].reduce((sum, p) => {
+        if (!p) return sum;
+        const baseWage = calculatePlayerWage(p);
+        if (p.onLoanFrom) {
+            const loan = activeLoans.find(l => l && l.playerName === p.name && l.fromTeam === p.onLoanFrom && l.toTeam === gameData.selectedTeam);
+            const share = (loan && typeof loan.wageShare === 'number') ? loan.wageShare : 0.5;
+            return sum + baseWage * share;
+        }
+        return sum + baseWage;
+    }, 0);
+
+    // 임대 보낸 선수 중 원소속(내 구단)이 부담하는 잔여 주급 합산
+    const loanedOutWage = activeLoans.reduce((sum, l) => {
+        if (!l || l.fromTeam !== gameData.selectedTeam || !l.rosterMoved) return sum;
+        const destRoster = teams[l.toTeam];
+        const found = Array.isArray(destRoster) ? destRoster.find(p => p && p.name === l.playerName) : l.playerSnapshot;
+        if (!found) return sum;
+        const share = typeof l.wageShare === 'number' ? l.wageShare : 0.5;
+        return sum + calculatePlayerWage(found) * (1 - share);
+    }, 0);
+
+    const total = totalInRoster + loanedOutWage;
     gameData.totalWeeklyWage = parseFloat(total.toFixed(1));
     return gameData.totalWeeklyWage;
 }
@@ -5301,9 +5324,17 @@ function processRetirementsAndReincarnations() {
 
         for (let i = teamPlayers.length - 1; i >= 0; i--) {
             const player = teamPlayers[i];
-            // 34세 기준 기본 1% 확률, 나이가 들수록 매년 0.5%씩 은퇴 확률 증가
-            const retirementChance = 0.01 + (player.age - 34) * 0.005;
-            if (player.age >= 34 && Math.random() < retirementChance) {
+            // 현실적인 세대교체 은퇴 커브 (GK는 2년 더 현역 여유)
+            const isGK = player.position === 'GK';
+            const effAge = isGK ? (player.age - 2) : player.age;
+            let retirementChance = 0;
+            if (effAge >= 42) retirementChance = 1.0;
+            else if (effAge >= 40) retirementChance = 0.75;
+            else if (effAge >= 38) retirementChance = 0.42;
+            else if (effAge >= 36) retirementChance = 0.20;
+            else if (effAge >= 34) retirementChance = 0.06;
+
+            if (retirementChance > 0 && Math.random() < retirementChance) {
                 retiredPlayers.push(player);
 
                 // 1. 팀에서 선수 제거

@@ -392,7 +392,24 @@ class TransferSystem {
             }
         }
 
-        return Math.max(0, Math.min(0.8, chance));
+        // [월드엔진] 구단 명성 격차 반영 (하위 구단의 빅클럽 선수 영입 난이도 상승)
+        if (typeof WorldEngine !== 'undefined' && typeof WorldEngine.getTransferRepModifier === 'function' && typeof gameData !== 'undefined' && gameData.selectedTeam) {
+            const sellerTeam = player.originalTeam || null;
+            if (sellerTeam && sellerTeam !== gameData.selectedTeam) {
+                chance += WorldEngine.getTransferRepModifier(gameData.selectedTeam, sellerTeam);
+            }
+        }
+
+        // [월드엔진] 선수 행복도 반영 (불만 선수는 이적/재계약 수용성 차등)
+        if (typeof player.happiness === 'number') {
+            if (player.originalTeam === gameData?.selectedTeam && player.happiness < 45) {
+                chance -= 0.12; // 팀에 불만인 선수는 재계약 거절 성향
+            } else if (player.originalTeam && player.originalTeam !== gameData?.selectedTeam && player.happiness < 45) {
+                chance += 0.08; // 타 팀 불만 선수는 이적 적극적
+            }
+        }
+
+        return Math.max(0, Math.min(0.85, chance));
     }
 
     getInitialTeamBudget(teamKey) {

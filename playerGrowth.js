@@ -227,6 +227,26 @@ class PlayerGrowthSystem {
             }
         });
 
+        // [월드엔진] 타 구단으로 임대 보낸 내 선수도 성장 루프에 포함 (임대 출전 횟수 기반 보정 반영)
+        if (typeof gameData !== 'undefined' && gameData.world && Array.isArray(gameData.world.activeLoans)) {
+            gameData.world.activeLoans.forEach(loan => {
+                if (!loan || loan.fromTeam !== gameData.selectedTeam || !loan.rosterMoved) return;
+                const destRoster = teams[loan.toTeam];
+                if (!Array.isArray(destRoster)) return;
+                const loanedPlayer = destRoster.find(p => p && p.name === loan.playerName);
+                if (!loanedPlayer || !this.growthData.has(loanedPlayer.name)) return;
+
+                const growthInfo = this.growthData.get(loanedPlayer.name);
+                if (this.shouldPlayerGrow(loanedPlayer, growthInfo)) {
+                    const growthAmount = this.calculateGrowthAmount(loanedPlayer, growthInfo);
+                    if (growthAmount > 0) {
+                        this.applyGrowth(loanedPlayer, growthAmount, growthInfo);
+                        growthOccurred = true;
+                    }
+                }
+            });
+        }
+
         if (growthOccurred) {
             this.updateSquadDisplay();
         }
@@ -258,6 +278,30 @@ class PlayerGrowthSystem {
 
     _getPlayerAppearanceFactor(player) {
         if (!gameData || !gameData.squad) return 1.0;
+
+        // [월드엔진] 임대 중인 유망주는 원소속 벤치/미소집 여부 대신 임대팀 출전률로 성장 보정 (시즌 초반 페널티 방지)
+        if (typeof WorldEngine !== 'undefined' && gameData.world && Array.isArray(gameData.world.activeLoans)) {
+            const loan = gameData.world.activeLoans.find(l => l && l.playerName === player.name && (
+                (player.onLoanFrom && l.fromTeam === player.onLoanFrom && (l.fromTeam === gameData.selectedTeam || l.toTeam === gameData.selectedTeam)) ||
+                (!player.onLoanFrom && l.fromTeam === gameData.selectedTeam)
+            ));
+            if (loan) {
+                // 유저 팀으로 임대 영입된 선수는 실제 선발/벤치 여부도 우선 반영
+                if (player.onLoanFrom && loan.toTeam === gameData.selectedTeam) {
+                    const sq = gameData.squad;
+                    const first11 = [sq.gk, ...sq.df, ...sq.mf, ...sq.fw].filter(Boolean);
+                    if (first11.some(p => p && p.name === player.name)) return 1.35;
+                }
+                const apps = loan.appearancesDuringLoan || 0;
+                const rounds = Math.max(1, loan.roundsOnLoan || gameData.currentRound || 1);
+                const rate = apps / rounds;
+                if (apps >= 12 || (rounds >= 3 && rate >= 0.55)) return 1.30; // 임대 주전 활약: 성장 가속
+                if (apps >= 5 || (rounds >= 3 && rate >= 0.30)) return 0.95;  // 임대 로테이션: 준수한 성장
+                if (rounds < 3) return 0.90;                                 // 시즌 극초반 중립
+                return 0.45;                                                 // 임대 벤치: 성장 둔화
+            }
+        }
+
         const sq = gameData.squad;
         const first11 = [sq.gk, ...sq.df, ...sq.mf, ...sq.fw].filter(Boolean);
         const name = player.name;
@@ -513,8 +557,10 @@ class PlayerGrowthSystem {
                     }
                 }
 
-                // 3. 32세부터 노화 (Aging Curve)
-                if (player.age >= 32) {
+                // 3. 부드러운 에이징 커브 (필드 32세+, GK 34세+부터 완만하게 노화)
+                const isGK = player.position === 'GK';
+                const agingStartAge = isGK ? 34 : 32;
+                if (player.age >= agingStartAge) {
                     const stats = (recordsSys && recordsSys.playerStats) ? recordsSys.playerStats.get(player.name) : null;
                     const hasStats = stats && stats.ratingCount && stats.ratingCount >= 5;
                     const avgRating = hasStats ? (stats.ratingSum / stats.ratingCount) : null;
@@ -523,23 +569,24 @@ class PlayerGrowthSystem {
                     let reason = "";
 
                     if (hasStats && avgRating >= 7.3) {
-                        // [폼 방어] 시즌 평점 7.3 이상 월클급 맹활약!
-                        if (player.age >= 36) {
-                            decline = 0.5; // 36세 이상은 최소한의 세월 감쇠만
+                        // [폼 방어] 시즌 평점 7.3 이상 맹활약!
+                        if (player.age >= (isGK ? 38 : 36)) {
+                            decline = 0.5;
                             reason = `평점 ${avgRating.toFixed(2)} 맹활약으로 노쇠화 최소 방어 (-0.5)`;
                         } else {
-                            decline = 0; // 32~35세는 완전 방어!
+                            decline = 0;
                             reason = `평점 ${avgRating.toFixed(2)} 맹활약으로 에이징 커브 완전 방어 (유지!)`;
                         }
                     } else if (hasStats && avgRating >= 6.8) {
-                        // [평범한 주전] -1점 자연 감쇠
-                        decline = (player.age >= 35) ? 1.5 : 1.0;
-                        reason = `평점 ${avgRating.toFixed(2)} 주전 활약, 자연 노쇠화 (-${decline})`;
+                        // [꾸준한 주전] 완만한 자연 감쇠 (-0.5 ~ -1.0)
+                        decline = (player.age >= (isGK ? 37 : 35)) ? 1.0 : 0.5;
+                        reason = `평점 ${avgRating.toFixed(2)} 주전 활약, 완만한 자연 노쇠화 (-${decline})`;
                     } else {
-                        // [벤치 방치 or 부진] 출전 부족/부진으로 인한 노쇠화 직격탄 (-2 ~ -3)
-                        decline = (player.age >= 35) ? 3.0 : 2.0;
+                        // [벤치/평점 미기록] 급격한 폭락 없이 부드럽게 감쇠 (-1.0 ~ -1.5, GK는 0.5 추가 완화)
+                        const baseDecline = (player.age >= (isGK ? 37 : 35)) ? 1.5 : 1.0;
+                        decline = isGK ? Math.max(0.5, baseDecline - 0.5) : baseDecline;
                         const ratingTxt = hasStats ? `평점 ${avgRating.toFixed(2)} 부진` : '출전 기회 부족';
-                        reason = `${ratingTxt}으로 노쇠화 직격탄 (-${decline})`;
+                        reason = `${ratingTxt}, 완만한 노쇠화 (-${decline})`;
                     }
 
                     if (decline > 0) {

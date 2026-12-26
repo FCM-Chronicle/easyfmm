@@ -370,6 +370,9 @@ const LeagueManager = {
                     score1 = res.score1;
                     score2 = res.score2;
                     window.recordsSystem.matchRecords.push(res);
+                    if (typeof WorldEngine !== 'undefined' && typeof WorldEngine.onMatchResult === 'function') {
+                        WorldEngine.onMatchResult(res, leagueId);
+                    }
                     if (leagueId === userLeagueId && typeof window.recordsSystem.maybePostAIMatchToSNS === 'function') {
                         window.recordsSystem.maybePostAIMatchToSNS(res);
                     }
@@ -384,6 +387,10 @@ const LeagueManager = {
                 match.played = true;
             });
         });
+
+        if (!onlyLeagueId && typeof WorldEngine !== 'undefined' && typeof WorldEngine.advanceRound === 'function') {
+            WorldEngine.advanceRound(round);
+        }
 
         console.log(`[LeagueManager] ${round}라운드 9개국 전체 리그 경기 시뮬레이션 완료.`);
     },

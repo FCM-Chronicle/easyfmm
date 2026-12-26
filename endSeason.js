@@ -453,6 +453,11 @@ function endSeason(silent = false) {
         recordsSys.archiveSeason(seasonName, seasonPoty, seasonNXGN);
     }
 
+    // [월드엔진] 순위표가 초기화되기 전에 동적 명성, 임대 복귀, AI 감독 안정성 정산
+    if (typeof WorldEngine !== 'undefined' && typeof WorldEngine.onSeasonEnd === 'function') {
+        WorldEngine.onSeasonEnd({ gameData });
+    }
+
     // 7. 승강제 적용 (데이터 변경) -  딱 한 번만 실행 
     if (englandPromoRel) {
         applyEnglandPromotionRelegation(englandPromoRel);
@@ -550,6 +555,11 @@ function endSeason(silent = false) {
     
     if (!gameData.startYear) gameData.startYear = 2025;
     gameData.startYear++;
+    if (gameData.world && typeof gameData.world === 'object') {
+        gameData.world.season = gameData.startYear;
+        gameData.world.lastTickSeason = gameData.startYear;
+        gameData.world.lastTickRound = 0;
+    }
 
     // [추가] 시즌 카운트 증가
     if (!gameData.seasonCount) gameData.seasonCount = 1;

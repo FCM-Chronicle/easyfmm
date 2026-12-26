@@ -56,11 +56,14 @@
             mls: 12,
             kleague_1: 8
         };
-        if (lid && rates[lid]) return rates[lid];
+        const repMult = (typeof WorldEngine !== 'undefined' && typeof WorldEngine.getFinanceRepMultiplier === 'function')
+            ? WorldEngine.getFinanceRepMultiplier(lid, typeof gameData !== 'undefined' ? gameData?.selectedTeam : null)
+            : 1.0;
+        if (lid && rates[lid]) return round1(rates[lid] * repMult);
         const div = (typeof gameData !== 'undefined' && gameData) ? (gameData.currentLeague || 1) : 1;
-        if (div === 1) return 26;
-        if (div === 2) return 15;
-        return 9;
+        if (div === 1) return round1(26 * repMult);
+        if (div === 2) return round1(15 * repMult);
+        return round1(9 * repMult);
     }
 
     function createEmptyBreakdown() {
@@ -244,12 +247,16 @@
             const totals = this.getSeasonTotals();
             const balance = f ? f.clubBalance : 0;
 
+            const lid = getLeagueId();
+            const leagueRounds = (lid && typeof LEAGUES_CONFIG !== 'undefined' && LEAGUES_CONFIG[lid] && LEAGUES_CONFIG[lid].rounds)
+                ? LEAGUES_CONFIG[lid].rounds
+                : 38;
             const weeklyWage = (typeof gameData !== 'undefined' && gameData) ? (Number(gameData.totalWeeklyWage) || 0) : 0;
-            const projectedSeasonWages = round1(weeklyWage * 38);
+            const projectedSeasonWages = round1(weeklyWage * leagueRounds);
             const matchesPlayed = Math.max(1, (typeof gameData !== 'undefined' && gameData) ? (gameData.matchesPlayed || 0) : 1);
             const projectedRevenue = matchesPlayed >= 3
-                ? round1((totals.totalIncome / matchesPlayed) * 38)
-                : round1(getBroadcastPerMatchByLeague() * 38 + 450);
+                ? round1((totals.totalIncome / matchesPlayed) * leagueRounds)
+                : round1(getBroadcastPerMatchByLeague() * leagueRounds + 450);
             const wageRatio = projectedRevenue > 0 ? Math.round((projectedSeasonWages / projectedRevenue) * 100) : 100;
 
             // 적자 사용률 (0% ~ 150%+)

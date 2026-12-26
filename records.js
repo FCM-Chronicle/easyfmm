@@ -830,11 +830,11 @@ updateLeagueTableForAIMatch(team1Key, team2Key, score1, score2) {
         }
 
         const goalType = Math.random();
-        if (goalType < lowPref * 0.65) {
+        if (goalType < lowPref * 0.45) {
             return [1, 0];
-        } else if (goalType < lowPref + 0.12) {
-            return [2, Math.random() < 0.6 ? 0 : 1];
-        } else if (goalType < 0.93) {
+        } else if (goalType < lowPref + 0.08) {
+            return [2, Math.random() < 0.45 ? 0 : 1];
+        } else if (goalType < 0.92) {
             return [Math.min(maxGoals, Math.floor(Math.random() * 2) + 2), Math.floor(Math.random() * 2)];
         } else {
             return [Math.min(maxGoals, Math.floor(Math.random() * 2) + 3), Math.floor(Math.random() * 2) + 1];
@@ -846,11 +846,11 @@ updateLeagueTableForAIMatch(team1Key, team2Key, score1, score2) {
             ? MatchTuning.aiLowScorePreference : 0.70;
 
         const drawType = Math.random();
-        if (drawType < lowPref * 0.65) {
+        if (drawType < lowPref * 0.42) {
             return [0, 0];
-        } else if (drawType < lowPref + 0.18) {
+        } else if (drawType < lowPref + 0.14) {
             return [1, 1];
-        } else if (drawType < 0.96) {
+        } else if (drawType < 0.95) {
             return [2, 2];
         } else {
             return [3, 3];
