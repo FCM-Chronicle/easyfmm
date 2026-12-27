@@ -170,29 +170,132 @@ class ContractSystem {
             }
         }
 
-        // 2. AI 팀 계약 차감 및 자가 갱신
+        // 2. AI 팀 계약 차감 및 현실적 재계약/FA 방출 로직
+        let aiRenewedCount = 0;
+        let aiReleasedCount = 0;
+        const minPosKeep = { GK: 2, DF: 5, MF: 5, FW: 3 };
+        const minSquadSize = 18;
+
         Object.keys(teams).forEach(teamKey => {
             if (teamKey === gameData.selectedTeam) return;
-            const aiTeam = teams[teamKey] || [];
+            const aiTeam = teams[teamKey];
+            if (!Array.isArray(aiTeam) || aiTeam.length === 0) return;
+
+            // 팀 전력 및 포지션 현황 사전 계산
+            const ownedPlayers = aiTeam.filter(p => p && !p.onLoanFrom);
+            const teamAvgOvr = ownedPlayers.length > 0
+                ? ownedPlayers.reduce((sum, p) => sum + (Number(p.rating) || 65), 0) / ownedPlayers.length
+                : 70;
+            const top11Set = new Set(
+                [...ownedPlayers]
+                    .sort((a, b) => (Number(b.rating) || 0) - (Number(a.rating) || 0))
+                    .slice(0, 11)
+                    .map(p => p.name)
+            );
+            const posCounts = { GK: 0, DF: 0, MF: 0, FW: 0 };
+            aiTeam.forEach(p => {
+                if (p && posCounts[p.position] !== undefined) posCounts[p.position]++;
+            });
+
+            const calcExtensionYears = (age) => {
+                if (age <= 23) return 4;
+                if (age <= 28) return 3;
+                if (age <= 31) return 2;
+                return 1;
+            };
+
+            const applyAIRenewal = (p) => {
+                const age = Number(p.age) || 25;
+                const ovr = Number(p.rating) || 65;
+                const extYears = calcExtensionYears(age);
+                p.contractYears = extYears;
+
+                // 현실적 주급 조정 (전성기/핵심 소폭 인상, 32세+ 동결 또는 감가)
+                if (typeof p.weeklyWage === 'number' && p.weeklyWage > 0) {
+                    let mult = 1.04;
+                    if (ovr - teamAvgOvr >= 4) mult = 1.12;
+                    else if (ovr - teamAvgOvr >= 1) mult = 1.06;
+                    if (age >= 34) mult = 0.88;
+                    else if (age >= 32) mult = 0.97;
+                    if (typeof p.happiness === 'number' && p.happiness < 45) mult += 0.08;
+                    p.weeklyWage = Math.max(0.3, Math.round(p.weeklyWage * mult * 100) / 100);
+                }
+                if (typeof p.happiness === 'number') {
+                    p.happiness = Math.min(95, p.happiness + 5);
+                }
+                aiRenewedCount++;
+            };
+
             for (let i = aiTeam.length - 1; i >= 0; i--) {
                 const p = aiTeam[i];
                 if (!p || p.onLoanFrom) continue; // 임대 중인 선수는 임대팀에서 계약 만료/방출하지 않음
-                p.contractYears = (typeof p.contractYears === 'number' ? p.contractYears : 2) - 1;
+
+                const prevYears = this.getPlayerContractYears(p);
+                p.contractYears = prevYears - 1;
+
+                const age = Number(p.age) || 25;
+                const ovr = Number(p.rating) || 65;
+                const pot = Number(p.potential) || ovr;
+                const relDiff = ovr - teamAvgOvr;
+                const isCore = top11Set.has(p.name) || relDiff >= 2;
+                const isProspect = age <= 22 && pot >= Math.max(teamAvgOvr + 2, 72);
+
+                // 조기 재계약: 잔여 1년 남은 핵심/유망주는 35% 확률로 선제 연장
+                if (p.contractYears === 1 && (isCore || isProspect) && age <= 31) {
+                    const happyOk = typeof p.happiness !== 'number' || p.happiness >= 48;
+                    if (happyOk && Math.random() < 0.35) {
+                        applyAIRenewal(p);
+                        continue;
+                    }
+                }
+
                 if (p.contractYears <= 0) {
-                    const failChance = p.rating >= 86 ? 0.06 : (p.rating >= 78 ? 0.12 : 1.0);
-                    if (p.rating >= 78 && Math.random() >= failChance) {
-                        // AI 핵심 선수는 대부분 2년 자가 재계약
-                        p.contractYears = 2;
+                    const posCount = posCounts[p.position] ?? 99;
+                    const posMin = minPosKeep[p.position] ?? 2;
+                    const mustKeep = aiTeam.length <= minSquadSize || posCount <= posMin;
+
+                    let renewProb = 0.55;
+                    if (mustKeep) {
+                        renewProb = 0.96;
+                    } else if (isProspect) {
+                        renewProb = 0.92;
+                    } else if (isCore) {
+                        renewProb = age <= 30 ? 0.90 : (age <= 33 ? 0.76 : 0.45);
+                    } else if (relDiff >= -3) {
+                        renewProb = age <= 29 ? 0.78 : (age <= 32 ? 0.60 : 0.35);
                     } else {
-                        // 노후/저성과 선수 및 일부 재계약 결렬 핵심 선수는 FA 풀 등록
-                        if (typeof WorldEngine !== 'undefined' && typeof WorldEngine.registerFreeAgent === 'function' && p.rating >= 64) {
+                        // 팀 평균보다 많이 낮은 로테이션/잉여 자원
+                        renewProb = age <= 26 ? 0.48 : (age <= 30 ? 0.28 : 0.12);
+                    }
+
+                    // 35세 이상 노장 감가
+                    if (age >= 36 && !mustKeep) renewProb *= 0.45;
+                    else if (age >= 34 && !mustKeep) renewProb *= 0.75;
+
+                    // 행복도 반영 (불만이면 이적/FA 선호)
+                    if (typeof p.happiness === 'number') {
+                        if (p.happiness < 40) renewProb -= 0.25;
+                        else if (p.happiness < 55) renewProb -= 0.10;
+                        else if (p.happiness >= 85) renewProb += 0.08;
+                    }
+
+                    renewProb = Math.max(0.05, Math.min(0.98, renewProb));
+
+                    if (Math.random() < renewProb) {
+                        applyAIRenewal(p);
+                    } else {
+                        // 재계약 결렬 / 세대교체 -> FA 풀 등록
+                        if (typeof WorldEngine !== 'undefined' && typeof WorldEngine.registerFreeAgent === 'function' && ovr >= 62 && age <= 36) {
                             WorldEngine.registerFreeAgent(p, teamKey);
                         }
+                        if (posCounts[p.position] !== undefined) posCounts[p.position]--;
                         aiTeam.splice(i, 1);
+                        aiReleasedCount++;
                     }
                 }
             }
         });
+        console.log(`[Contract] AI 재계약 정산: 연장 ${aiRenewedCount}명 / FA 방출 ${aiReleasedCount}명`);
 
         // 3. 유저 팀 주급 재계산 및 UI 동기화
         if (typeof calculateTotalWages === 'function') {

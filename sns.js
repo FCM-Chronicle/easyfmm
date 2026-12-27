@@ -1268,7 +1268,10 @@ class SNSManager {
         } else if (post.type === 'transfer_confirmed' || post.type === 'transfer_rumor') {
             const targetTeamKey = post.toTeam || (typeof gameData !== 'undefined' ? gameData.selectedTeam : '');
             const toTeamName = this.getTeamName(targetTeamKey);
-            const bgUrl = `assets/bg/${targetTeamKey}.png`;
+            const badBgTeams = new Set(['알베르카', 'FC_알베르카', '로리앙', 'FC_로리앙']);
+            const bgUrl = (targetTeamKey && !badBgTeams.has(targetTeamKey))
+                ? `assets/bg/${targetTeamKey}.png`
+                : 'assets/bg/basic.png';
 
             mediaEl = document.createElement('div');
             mediaEl.className = 'insta-media transfer-graphic-card';

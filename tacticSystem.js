@@ -1563,7 +1563,8 @@ function simulateMatch(matchData, engine) {
     matchData.seconds = 0; // [신규] 초 단위 정밀 시간 계산용
     matchData._lastMinute = -1; // [신규] 중복 체력 소모 방지
     matchData.halftimeDone = false; // [신규] 하프타임 팀토크 플래그
-    const tickDuration = 80; // [템포 완화] 60ms -> 80ms (약 12.5FPS) : 탁구 같은 핑퐁 속도를 해소하고 눈으로 축구 전술을 여유 있게 감상할 수 있는 최적 템포
+    const isV5Engine = (typeof MatchEngineV5 === 'function' && engine instanceof MatchEngineV5);
+    const tickDuration = isV5Engine ? (1000 / 30) : (1000 / 15); // 90분 경기 ≈ 실제 90초 (V5: 2700틱 / 구형: 1350틱)
 
     // [최적화] setInterval 대신 setTimeout 재귀 호출 사용
     // 처리 시간이 길어져도 메인 스레드를 차단하지 않도록 함

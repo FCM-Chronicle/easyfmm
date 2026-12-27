@@ -2547,214 +2547,279 @@ class TransferSystem {
     }
 
 
-    // AI 팀 이적 처리
-    processAITransfer() {
-        const availableTeams = Object.keys(teams).filter(team => team !== gameData.selectedTeam);
-        if (availableTeams.length < 2) return;
+    // [재작성] AI 팀 전력/명성/재정/포지션 프로파일 계산
+    getAITeamProfile(teamKey) {
+        const roster = (typeof teams !== 'undefined' && Array.isArray(teams[teamKey])) ? teams[teamKey] : [];
+        const owned = roster.filter(p => p && !p.onLoanFrom);
+        const sortedByOvr = [...roster].sort((a, b) => (Number(b && b.rating) || 0) - (Number(a && a.rating) || 0));
+        const top11 = sortedByOvr.slice(0, Math.min(11, sortedByOvr.length));
+        const top11Avg = top11.length > 0
+            ? top11.reduce((s, p) => s + (Number(p.rating) || 65), 0) / top11.length
+            : 70;
+        const avgOvr = roster.length > 0
+            ? roster.reduce((s, p) => s + (Number(p.rating) || 65), 0) / roster.length
+            : 70;
 
-        // 1. 구매 팀 결정 (1부 리그 팀이 더 활발하게 이적 시장 참여)
-        let buyingTeam;
-        if (Math.random() < 0.5) {
-            const league1Teams = availableTeams.filter(t => allTeams[t] && allTeams[t].league === 1);
-            if (league1Teams.length > 0) {
-                buyingTeam = league1Teams[Math.floor(Math.random() * league1Teams.length)];
-            } else {
-                buyingTeam = availableTeams[Math.floor(Math.random() * availableTeams.length)];
-            }
-        } else {
-            buyingTeam = availableTeams[Math.floor(Math.random() * availableTeams.length)];
+        const posCounts = { GK: 0, DF: 0, MF: 0, FW: 0 };
+        const posSums = { GK: 0, DF: 0, MF: 0, FW: 0 };
+        roster.forEach(p => {
+            if (!p || posCounts[p.position] === undefined) return;
+            posCounts[p.position]++;
+            posSums[p.position] += (Number(p.rating) || 65);
+        });
+        const posAvg = {
+            GK: posCounts.GK ? posSums.GK / posCounts.GK : 0,
+            DF: posCounts.DF ? posSums.DF / posCounts.DF : 0,
+            MF: posCounts.MF ? posSums.MF / posCounts.MF : 0,
+            FW: posCounts.FW ? posSums.FW / posCounts.FW : 0
+        };
+
+        const coreNames = new Set(sortedByOvr.slice(0, 3).map(p => p.name));
+        const leagueId = (typeof allTeams !== 'undefined' && allTeams[teamKey]) ? allTeams[teamKey].leagueId : null;
+        const rep = (typeof WorldEngine !== 'undefined' && typeof WorldEngine.getClubReputation === 'function')
+            ? WorldEngine.getClubReputation(teamKey)
+            : 600;
+        const leagueRep = (leagueId && typeof WorldEngine !== 'undefined' && typeof WorldEngine.getLeagueReputation === 'function')
+            ? WorldEngine.getLeagueReputation(leagueId)
+            : 650;
+
+        return {
+            teamKey,
+            roster,
+            ownedCount: owned.length,
+            top11Avg,
+            avgOvr,
+            posCounts,
+            posAvg,
+            coreNames,
+            leagueId,
+            rep,
+            leagueRep,
+            budget: this.getTeamBudget(teamKey)
+        };
+    }
+
+    // [재작성] AI 이적 현실성 검증 (구단/리그 명성, 선수 급, 계약/행복도 종합)
+    isRealisticAITransfer(player, fromTeamKey, toTeamKey) {
+        if (!player || !toTeamKey) return false;
+        if (player.onLoanFrom) return false;
+
+        const ovr = Number(player.rating) || 65;
+        const age = Number(player.age) || 25;
+
+        if (typeof WorldEngine === 'undefined' || typeof WorldEngine.getClubReputation !== 'function') {
+            return true;
         }
 
-        const buyingLeague = allTeams[buyingTeam] ? allTeams[buyingTeam].league : 3;
-        const buyingTeamPlayers = teams[buyingTeam];
+        const buyerRep = WorldEngine.getClubReputation(toTeamKey);
+        const buyerLeagueId = (typeof allTeams !== 'undefined' && allTeams[toTeamKey]) ? allTeams[toTeamKey].leagueId : null;
+        const buyerLeagueRep = (buyerLeagueId && typeof WorldEngine.getLeagueReputation === 'function')
+            ? WorldEngine.getLeagueReputation(buyerLeagueId)
+            : 650;
 
-        // 2. 구매 팀의 포지션별 분석 및 타겟 포지션 설정
-        const positionCounts = { 'GK': 0, 'DF': 0, 'MF': 0, 'FW': 0 };
-        const positionRatings = { 'GK': [], 'DF': [], 'MF': [], 'FW': [] };
+        // 1. 고오버롤 선수는 최소 구단 명성 요구 (OVR 80→660, 83→744, 85→800, 88→884)
+        if (ovr >= 80 && age <= 31) {
+            const minBuyerRep = Math.round(520 + (ovr - 75) * 28);
+            if (buyerRep < minBuyerRep) return false;
+        }
 
-        buyingTeamPlayers.forEach(p => {
-            positionCounts[p.position]++;
-            positionRatings[p.position].push(p.rating);
+        // 2. 원소속팀이 있을 경우 구단/리그 명성 격차 및 이적 동기 검증
+        if (fromTeamKey && fromTeamKey !== '외부리그' && typeof allTeams !== 'undefined' && allTeams[fromTeamKey]) {
+            const sellerRep = WorldEngine.getClubReputation(fromTeamKey);
+            const sellerLeagueId = allTeams[fromTeamKey].leagueId || null;
+            const sellerLeagueRep = (sellerLeagueId && typeof WorldEngine.getLeagueReputation === 'function')
+                ? WorldEngine.getLeagueReputation(sellerLeagueId)
+                : 650;
+
+            const isExpiring = typeof player.contractYears === 'number' && player.contractYears <= 1;
+            const isUnhappy = typeof player.happiness === 'number' && player.happiness < 45;
+            const slack = (isExpiring || isUnhappy) ? 25 : 0;
+
+            // 전성기/빅클럽 핵심급 하향 이적 차단
+            if (ovr >= 82 && age <= 30 && buyerRep < sellerRep - (70 + slack)) return false;
+            if (ovr >= 78 && age <= 29 && buyerRep < sellerRep - (110 + slack)) return false;
+            if (ovr >= 74 && age <= 26 && buyerRep < sellerRep - (150 + slack)) return false;
+            // 유망주 하향 이적 차단
+            if (age <= 22 && ovr >= 74 && buyerRep < sellerRep - (60 + slack)) return false;
+            // 33세 이하 극단적 하향 이적 차단
+            if (age <= 33 && buyerRep < sellerRep - (200 + slack)) return false;
+
+            // 상위 리그 -> 하위 리그(위상 격차 150+) 전성기 주전 이동 차단
+            if (buyerLeagueRep < sellerLeagueRep - 150 && age <= 29 && ovr >= 78) return false;
+        }
+
+        return true;
+    }
+
+    // [재작성] AI 팀 이적 실행 공통 헬퍼 (시장 제거 + 예산 + 주급 + 계약기간 + 뉴스)
+    executeAITransfer(player, fromTeamKey, toTeamKey, fee) {
+        if (!player || !toTeamKey || !teams[toTeamKey]) return false;
+
+        // 원소속팀 제거
+        if (fromTeamKey && fromTeamKey !== '외부리그' && Array.isArray(teams[fromTeamKey])) {
+            const idx = teams[fromTeamKey].findIndex(p => p === player || p.name === player.name);
+            if (idx > -1) teams[fromTeamKey].splice(idx, 1);
+            this.addTeamBudget(fromTeamKey, fee);
+        }
+
+        // 이적시장 중복 매물 제거
+        this.transferMarket = this.transferMarket.filter(
+            p => !(p.name === player.name && (!fromTeamKey || p.originalTeam === fromTeamKey))
+        );
+
+        // 구매 팀 예산 차감 및 선수 계약 갱신
+        this.spendTeamBudget(toTeamKey, fee);
+        const age = Number(player.age) || 25;
+        player.weeklyWage = this.estimateWeeklyWage(player);
+        player.contractYears = age <= 23 ? 4 : (age <= 28 ? 3 : 2);
+        player.happiness = 78;
+        player.originalTeam = toTeamKey;
+        delete player.onLoanFrom;
+
+        if (!teams[toTeamKey].some(p => p && p.name === player.name)) {
+            teams[toTeamKey].push(player);
+        }
+
+        console.log(`[AI 이적] ${player.name}(${player.position}, OVR ${Math.floor(player.rating)}) : ${teamNames[fromTeamKey] || fromTeamKey} → ${teamNames[toTeamKey]} (${Math.round(fee)}억)`);
+        this.addTransferNews(player, fromTeamKey || '외부리그', toTeamKey, fee);
+        return true;
+    }
+
+    // [재작성] AI 팀 이적 처리 (명성 가중치 · 전력 맞춤 OVR 범위 · 다중 후보 스코어링)
+    processAITransfer() {
+        const availableTeams = Object.keys(teams).filter(team => team !== gameData.selectedTeam && Array.isArray(teams[team]));
+        if (availableTeams.length < 2) return;
+
+        // 1. 구매 팀 선정 (명성과 예산이 높은 구단이 이적 시장에 더 자주 참여)
+        const buyerWeights = availableTeams.map(tk => {
+            const rep = (typeof WorldEngine !== 'undefined' && typeof WorldEngine.getClubReputation === 'function')
+                ? WorldEngine.getClubReputation(tk)
+                : 600;
+            const rosterLen = teams[tk].length;
+            if (rosterLen >= 30) return 0; // 정원 초과 구단 제외
+            const needBoost = rosterLen < 20 ? 1.8 : 1.0;
+            return Math.max(0.2, (rep / 500) * (rep / 500)) * needBoost;
         });
+        const totalW = buyerWeights.reduce((a, b) => a + b, 0);
+        if (totalW <= 0) return;
 
-        // 필요한 최소 인원 기준 (GK: 2, DF: 6, MF: 6, FW: 4)
+        let pickR = Math.random() * totalW;
+        let buyerKey = availableTeams[0];
+        for (let i = 0; i < availableTeams.length; i++) {
+            pickR -= buyerWeights[i];
+            if (pickR <= 0) {
+                buyerKey = availableTeams[i];
+                break;
+            }
+        }
+
+        const buyer = this.getAITeamProfile(buyerKey);
+        if (buyer.budget < 5 || buyer.roster.length >= 30) return;
+
+        // 2. 타겟 포지션 결정 (긴급 결원 우선 -> 상대적으로 약한 포지션)
+        const minNeed = { GK: 2, DF: 5, MF: 5, FW: 3 };
         let targetPosition = null;
         let isEmergency = false;
 
-        if (positionCounts['GK'] < 2) { targetPosition = 'GK'; isEmergency = true; }
-        else if (positionCounts['DF'] < 6) { targetPosition = 'DF'; isEmergency = true; }
-        else if (positionCounts['MF'] < 6) { targetPosition = 'MF'; isEmergency = true; }
-        else if (positionCounts['FW'] < 4) { targetPosition = 'FW'; isEmergency = true; }
-
-        // 최소 인원이 다 있다면, 가장 약한 포지션을 타겟으로 설정
+        for (const pos of ['GK', 'DF', 'MF', 'FW']) {
+            if (buyer.posCounts[pos] < minNeed[pos]) {
+                targetPosition = pos;
+                isEmergency = true;
+                break;
+            }
+        }
         if (!targetPosition) {
-            let lowestAvg = 999;
-            for (let pos of ['GK', 'DF', 'MF', 'FW']) {
-                // GK는 2명 이상이고, 그 중 베스트 GK가 충분히 좋으면 영입 제외
-                if (pos === 'GK' && positionCounts['GK'] >= 2) {
-                    const topGKRating = Math.max(...positionRatings['GK']);
-                    const gkTargetScore = buyingLeague === 1 ? 80 : (buyingLeague === 2 ? 75 : 70);
-                    if (topGKRating >= gkTargetScore) continue; // 이미 좋은 키퍼가 있음
-                }
-
-                const avg = positionRatings[pos].length > 0 ? (positionRatings[pos].reduce((a, b) => a + b, 0) / positionCounts[pos]) : 0;
-                if (avg < lowestAvg) {
-                    lowestAvg = avg;
+            let lowestScore = 999;
+            for (const pos of ['GK', 'DF', 'MF', 'FW']) {
+                const posScore = buyer.posAvg[pos] + (pos === 'GK' && buyer.posCounts.GK >= 2 ? 2.5 : 0);
+                if (posScore < lowestScore) {
+                    lowestScore = posScore;
                     targetPosition = pos;
                 }
             }
         }
+        if (!targetPosition) targetPosition = 'MF';
 
-        // 모든 포지션이 훌륭하거나 데이터가 없으면 랜덤으로 타겟 설정
-        if (!targetPosition) {
-            const positions = ['GK', 'DF', 'MF', 'FW'];
-            targetPosition = positions[Math.floor(Math.random() * positions.length)];
-        }
+        // 3. 구매 팀 전력(top11Avg)에 맞춘 현실적 영입 OVR 범위
+        const targetMinOvr = isEmergency
+            ? Math.max(52, Math.floor(buyer.top11Avg - 9))
+            : Math.max(56, Math.floor(buyer.top11Avg - 4));
+        const targetMaxOvr = Math.min(96, Math.ceil(buyer.top11Avg + 5));
 
-        // 3. 판매 팀 선정
-        const sellingTeams = availableTeams.filter(team => team !== buyingTeam);
-        const sellingTeam = sellingTeams[Math.floor(Math.random() * sellingTeams.length)];
-        const sellingTeamPlayers = teams[sellingTeam];
-
-        // 최소 인원 15명 유지 방어
-        if (sellingTeamPlayers.length <= 15) return;
-
-        const sellingLeague = allTeams[sellingTeam] ? allTeams[sellingTeam].league : 3;
-
-        // 4. 판매 대상 필터링
-        // 타겟 리그 수준에 맞는 타겟 능력치 산정
-        let targetRatingMin = 50;
-        let targetRatingMax = 99;
-
-        if (buyingLeague === 1) {
-            targetRatingMin = 75; // 1부 리그는 75 이상 선호
-        } else if (buyingLeague === 2) {
-            targetRatingMin = 65;
-            targetRatingMax = 82; // 2부 리그는 너무 높은 선수는 못 삼
-        } else if (buyingLeague === 3) {
-            targetRatingMax = 75; // 3부 리그는 75 이하 선호
-        }
-
-        // [수정] 30% 확률로 이적 시장 매물(외부 리그 스타 및 타 구단 등록 매물)에서 먼저 영입 시도
-        if (Math.random() < 0.3 && this.transferMarket.length > 0) {
-            const buyingBudget = this.getTeamBudget(buyingTeam);
-            const marketCandidates = this.transferMarket.filter(p => {
-                if (p.position !== targetPosition) return false;
+        // 4. (35% 확률) 이적 시장 매물 우선 탐색
+        if (Math.random() < 0.35 && Array.isArray(this.transferMarket) && this.transferMarket.length > 0) {
+            const marketPool = this.transferMarket.filter(p => {
+                if (!p || p.position !== targetPosition) return false;
                 if (this.isPlayerInUserTeam(p.name)) return false;
-                if (p.originalTeam === buyingTeam) return false;
-                if (!isEmergency && (p.rating < targetRatingMin || p.rating > targetRatingMax)) return false;
-                if (p.price > buyingBudget) return false;
+                if (p.originalTeam === buyerKey) return false;
+                if (p.rating < targetMinOvr || p.rating > targetMaxOvr) return false;
+                if (p.price > buyer.budget) return false;
+                if (!this.isRealisticAITransfer(p, p.originalTeam, buyerKey)) return false;
                 return true;
             });
 
-            if (marketCandidates.length > 0) {
-                marketCandidates.sort((a, b) => b.rating - a.rating);
-                const pickIndex = Math.floor(Math.random() * Math.min(3, marketCandidates.length));
-                const pickedPlayer = marketCandidates[pickIndex];
-
-                // 시장에서 제거
-                const mIdx = this.transferMarket.indexOf(pickedPlayer);
-                if (mIdx > -1) this.transferMarket.splice(mIdx, 1);
-
-                const fee = pickedPlayer.price;
-                const weeklyWage = this.estimateWeeklyWage(pickedPlayer);
-                const fromTeam = pickedPlayer.originalTeam || "외부리그";
-
+            if (marketPool.length > 0) {
+                marketPool.sort((a, b) => Math.abs(a.rating - buyer.top11Avg) - Math.abs(b.rating - buyer.top11Avg));
+                const picked = marketPool[Math.floor(Math.random() * Math.min(3, marketPool.length))];
                 const newPlayer = {
-                    name: pickedPlayer.name,
-                    position: pickedPlayer.position,
-                    rating: pickedPlayer.rating,
-                    age: pickedPlayer.age,
-                    weeklyWage: weeklyWage
+                    ...picked,
+                    name: picked.name,
+                    position: picked.position,
+                    rating: picked.rating,
+                    age: picked.age
                 };
-                teams[buyingTeam].push(newPlayer);
-
-                this.spendTeamBudget(buyingTeam, fee);
-
-                if (fromTeam !== "외부리그" && teams[fromTeam]) {
-                    const originalPlayers = teams[fromTeam];
-                    const pIdx = originalPlayers.findIndex(p => p.name === pickedPlayer.name);
-                    if (pIdx > -1) originalPlayers.splice(pIdx, 1);
-                    this.addTeamBudget(fromTeam, fee);
-                }
-
-                console.log(`[시장 AI 영입] ${pickedPlayer.name}(${pickedPlayer.position}, ${pickedPlayer.rating})이(가) ${teamNames[fromTeam] || fromTeam}에서 ${teamNames[buyingTeam]}로 이적했습니다.`);
-                this.addTransferNews(pickedPlayer, fromTeam, buyingTeam, fee);
+                delete newPlayer.price;
+                this.executeAITransfer(newPlayer, picked.originalTeam || '외부리그', buyerKey, picked.price);
                 return;
             }
         }
 
-        let candidates = sellingTeamPlayers.filter(p => {
-            // 포지션 일치 여부
-            if (p.position !== targetPosition) return false;
+        // 5. 타 구단 직접 스카우팅 (최대 10개 랜덤 구단을 훑어 적합한 후보군 수집)
+        const sellerPool = availableTeams.filter(tk => tk !== buyerKey && teams[tk].length >= 18);
+        sellerPool.sort(() => Math.random() - 0.5);
+        const sampleSellers = sellerPool.slice(0, 10);
 
-            // 능력치 타겟 범위 확인 (긴급 상황이면 하한선 무시)
-            if (!isEmergency && (p.rating < targetRatingMin || p.rating > targetRatingMax)) return false;
+        const scoredCandidates = [];
+        for (const sellerKey of sampleSellers) {
+            const seller = this.getAITeamProfile(sellerKey);
+            const posKeepMin = minNeed[targetPosition] || 3;
+            if ((seller.posCounts[targetPosition] || 0) <= posKeepMin) continue;
 
-            // 상위 리그로 갈 때의 현실성 (3부->1부 직행은 매우 젊고 유망한 경우만)
-            if (sellingLeague > buyingLeague && buyingLeague === 1 && p.rating < 78 && p.age > 24) return false;
+            for (const p of seller.roster) {
+                if (!p || p.onLoanFrom || p.position !== targetPosition) continue;
+                const ovr = Number(p.rating) || 65;
+                const age = Number(p.age) || 25;
+                if (ovr < targetMinOvr || ovr > targetMaxOvr) continue;
+                if (!this.isRealisticAITransfer(p, sellerKey, buyerKey)) continue;
 
-            // 상위 리그에서 하위 리그로 이적 시 제한 (전성기/핵심 선수 하위리그 이동 금지)
-            if (sellingLeague < buyingLeague) {
-                const isCore = TeamUtils.isPlayerInBest11(p.originalTeam, p.name);
-                if (isCore && p.age < 35) return false; // 핵심 선수는 나이가 아주 많지 않으면 안 감
-                if (!isCore && p.age <= 29 && p.rating >= 75) return false; // 일반 주전급도 전성기면 하위 리그 기피
+                const isCore = seller.coreNames.has(p.name);
+                const isExpiring = typeof p.contractYears === 'number' && p.contractYears <= 1;
+                const isUnhappy = typeof p.happiness === 'number' && p.happiness < 45;
+                // 판매팀 핵심 Top 3 보호 (구매팀 위상이 비슷하거나 계약만료/불만일 때만 허용)
+                if (isCore && !isExpiring && !isUnhappy && buyer.rep < seller.rep - 15) continue;
+
+                const fee = this.calculatePlayerPrice(p, sellerKey);
+                if (fee > buyer.budget) continue;
+
+                // 적합도 점수 계산 (전력 부합 + 전성기/유망주 + 계약만료/불만 가점)
+                let score = 50 - Math.abs(ovr - (buyer.top11Avg + 1)) * 4;
+                if (age >= 21 && age <= 27) score += 8;
+                else if (age >= 32) score -= 8;
+                if (isExpiring) score += 10;
+                if (isUnhappy) score += 12;
+                if (isCore) score -= 10;
+                score += Math.random() * 8;
+
+                scoredCandidates.push({ player: p, sellerKey, fee, score });
             }
-
-            return true;
-        });
-
-        // 5. 판매 팀의 방어 로직 (핵심 선수 및 필수 인원 보호)
-        if (candidates.length > 0) {
-            // 해당 포지션의 남은 인원이 위험 수준이면 안 팜
-            const sellingPosCount = sellingTeamPlayers.filter(p => p.position === targetPosition).length;
-            if (targetPosition === 'GK' && sellingPosCount <= 2) candidates = [];
-            else if (targetPosition === 'DF' && sellingPosCount <= 5) candidates = [];
-            else if (targetPosition === 'MF' && sellingPosCount <= 5) candidates = [];
-            else if (targetPosition === 'FW' && sellingPosCount <= 3) candidates = [];
         }
 
-        // 핵심 선수 보호 (팀 내 능력치 상위 3명은 90% 확률로 이적 거부)
-        if (candidates.length > 0) {
-            const sortedSquad = [...sellingTeamPlayers].sort((a, b) => b.rating - a.rating);
-            const corePlayers = sortedSquad.slice(0, 3).map(p => p.name);
+        if (scoredCandidates.length === 0) return;
 
-            candidates = candidates.filter(p => {
-                if (corePlayers.includes(p.name)) {
-                    return Math.random() < 0.1; // 10% 확률로만 허용
-                }
-                return true;
-            });
-        }
-
-        let transferCandidate = null;
-        if (candidates.length > 0) {
-            // 후보들 중 능력치가 가장 높은 쪽에 가중치를 두어 선택 (가장 낮은 선수를 고르던 버그 픽스)
-            candidates.sort((a, b) => b.rating - a.rating);
-            // 상위 3명 중 하나를 랜덤하게 픽 (무조건 1등만 데려가지 않게 약간의 랜덤성)
-            const pickIndex = Math.floor(Math.random() * Math.min(3, candidates.length));
-            transferCandidate = candidates[pickIndex];
-        }
-
-        if (transferCandidate && Math.random() < 0.7) { // 성공 확률 약간 상향
-            // 이적 실행
-            const playerIndex = sellingTeamPlayers.findIndex(p => p === transferCandidate);
-            sellingTeamPlayers.splice(playerIndex, 1);
-
-            // [수정] 이적시장에 동일 선수가 매물로 등록되어 있었다면 함께 제거 (중복 영입 방지)
-            this.transferMarket = this.transferMarket.filter(
-                p => !(p.name === transferCandidate.name && p.originalTeam === sellingTeam)
-            );
-
-            teams[buyingTeam].push(transferCandidate);
-            const estimatedFee = this.calculatePlayerPrice(transferCandidate, sellingTeam);
-            this.spendTeamBudget(buyingTeam, estimatedFee);
-            this.addTeamBudget(sellingTeam, estimatedFee);
-
-            console.log(`AI 이적: ${transferCandidate.name}(${transferCandidate.position}, ${transferCandidate.rating})이(가) ${teamNames[sellingTeam]}에서 ${teamNames[buyingTeam]}로 이적했습니다.`);
-
-            // 이적 뉴스 기록
-            this.addTransferNews(transferCandidate, sellingTeam, buyingTeam, estimatedFee);
+        scoredCandidates.sort((a, b) => b.score - a.score);
+        const pick = scoredCandidates[Math.floor(Math.random() * Math.min(3, scoredCandidates.length))];
+        if (Math.random() < 0.72) {
+            this.executeAITransfer(pick.player, pick.sellerKey, buyerKey, pick.fee);
         }
     }
 
@@ -3134,72 +3199,46 @@ class TransferSystem {
         });
     }
 
-    // AI 영입 시도 (후보군 검색 및 협상)
+    // [재작성] AI 영입 시도 (명성 · 예산 · 적합도 기반 후보 선정)
     attemptAITransfer(buyerTeamKey, criteria) {
-        // 다른 AI 팀들의 선수들을 후보로 수집 (유저 팀 제외)
-        let candidates = [];
-        const otherTeams = Object.keys(teams).filter(t => t !== gameData.selectedTeam && t !== buyerTeamKey);
+        if (!buyerTeamKey || !Array.isArray(teams[buyerTeamKey]) || teams[buyerTeamKey].length >= 30) return;
 
-        const buyerLeague = allTeams[buyerTeamKey] ? allTeams[buyerTeamKey].league : 3;
+        const buyer = this.getAITeamProfile(buyerTeamKey);
+        if (buyer.budget < 5) return;
+
+        const otherTeams = Object.keys(teams).filter(t => t !== gameData.selectedTeam && t !== buyerTeamKey && Array.isArray(teams[t]) && teams[t].length >= 18);
+        const candidates = [];
 
         otherTeams.forEach(sourceTeamKey => {
             const sourcePlayers = teams[sourceTeamKey];
-            const sourceLeague = allTeams[sourceTeamKey] ? allTeams[sourceTeamKey].league : 3;
-
             sourcePlayers.forEach(player => {
-                // [수정] 현실적인 이적 제한 강화
-                // 1. 상위 리그 -> 하위 리그 이적 제한
-                if (sourceLeague < buyerLeague) {
-                    // 1부 -> 2부: 26세 이하 주전급(78+) 금지
-                    if (sourceLeague === 1 && buyerLeague === 2 && player.age <= 26 && player.rating >= 78) return;
-                    // 1부 -> 3부: 33세 미만 금지 (은퇴 앞둔 선수만 가능)
-                    if (sourceLeague === 1 && buyerLeague === 3 && player.age < 33) return;
-                    // 2부 -> 3부: 24세 이하 유망주(72+) 금지
-                    if (sourceLeague === 2 && buyerLeague === 3 && player.age <= 24 && player.rating >= 72) return;
+                if (!player || player.onLoanFrom || player.position !== criteria.position) return;
+                if (criteria.maxAge && player.age > criteria.maxAge) return;
+                if (criteria.minRating && player.rating < criteria.minRating) return;
+                if (criteria.maxRating && player.rating > criteria.maxRating) return;
+                if (!this.isRealisticAITransfer(player, sourceTeamKey, buyerTeamKey)) return;
 
-                    // [추가] 일반적인 유망주 보호 (모든 하위 리그 이적에 대해)
-                    if (player.age <= 22 && player.rating >= 70) return; // 22세 이하 70+ 유망주는 하위 리그로 안 감
-                }
+                const estFee = this.calculatePlayerPrice(player, sourceTeamKey);
+                if (estFee > buyer.budget) return;
 
-                if (player.position === criteria.position) {
-                    // 나이 조건
-                    if (criteria.maxAge && player.age > criteria.maxAge) return;
-                    // 오버롤 조건
-                    if (criteria.minRating && player.rating < criteria.minRating) return;
-                    if (criteria.maxRating && player.rating > criteria.maxRating) return;
+                const isExpiring = typeof player.contractYears === 'number' && player.contractYears <= 1;
+                const isUnhappy = typeof player.happiness === 'number' && player.happiness < 45;
+                let score = 50 - Math.abs((Number(player.rating) || 65) - buyer.top11Avg) * 3;
+                if (isExpiring) score += 10;
+                if (isUnhappy) score += 12;
+                score += Math.random() * 8;
 
-                    candidates.push({ player, teamKey: sourceTeamKey });
-                }
+                candidates.push({ player, teamKey: sourceTeamKey, fee: estFee, score });
             });
         });
 
-        // 후보 섞기 (랜덤성 부여)
-        candidates.sort(() => Math.random() - 0.5);
+        candidates.sort((a, b) => b.score - a.score);
 
-        // 후보들을 순회하며 영입 시도
         for (const candidate of candidates) {
-            const { player, teamKey } = candidate;
-
-            // 판매 의사 확인 (중요 선수 보호 로직)
-            if (this.checkSellingWillingness(player, teamKey)) {
-                // 이적 성사: 원소속팀에서 제거하고 구매팀에 추가
-                const fromSquad = teams[teamKey];
-                const idx = fromSquad.indexOf(player);
-                if (idx > -1) {
-                    fromSquad.splice(idx, 1);
-                    teams[buyerTeamKey].push(player);
-                    const estimatedFee = this.calculatePlayerPrice(player, teamKey);
-                    this.spendTeamBudget(buyerTeamKey, estimatedFee);
-                    this.addTeamBudget(teamKey, estimatedFee);
-                    console.log(`[AI Transfer] 지능적 이적: ${player.name} (${teamNames[teamKey]} -> ${teamNames[buyerTeamKey]})`);
-
-                    // [추가] 이적 뉴스 기록
-                    this.addTransferNews(player, teamKey, buyerTeamKey, estimatedFee);
-
-                    return; // 한 포지션당 한 명만 영입하고 종료
-                }
+            if (this.checkSellingWillingness(candidate.player, candidate.teamKey)) {
+                this.executeAITransfer(candidate.player, candidate.teamKey, buyerTeamKey, candidate.fee);
+                return;
             }
-            // 실패 시 다음 후보로 넘어감 (다른 팀의 비슷한 선수를 찾게 됨)
         }
     }
 

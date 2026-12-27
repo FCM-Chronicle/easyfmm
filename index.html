@@ -428,6 +428,8 @@
                     class="tab-label">후원</span></button>
             <button class="tab-btn" data-tab="records"><span class="tab-ico"></span><span
                     class="tab-label">기록</span></button>
+            <button class="tab-btn" data-tab="database"><span class="tab-ico"></span><span
+                    class="tab-label">데이터베이스</span></button>
             <button class="tab-btn" data-tab="youth"><span class="tab-ico"></span><span
                     class="tab-label">유스</span></button>
             <button class="tab-btn" data-tab="sns"><span class="tab-ico"></span><span
@@ -578,23 +580,32 @@
 
             <!-- 이적 탭 -->
             <div id="transfer" class="tab-panel">
-                <div class="transfer-controls">
-                    <h3>이적 시장</h3>
-                    <div class="search-filters">
-                        <input type="text" id="nameSearch" placeholder="선수 이름 검색">
-                        <select id="positionFilter">
-                            <option value="">모든 포지션</option>
-                            <option value="GK">골키퍼</option>
-                            <option value="DF">수비수</option>
-                            <option value="MF">미드필더</option>
-                            <option value="FW">공격수</option>
-                        </select>
-                        <input type="number" id="minRating" placeholder="최소 능력치">
-                        <input type="number" id="maxAge" placeholder="최대 나이">
-                        <button id="searchBtn" class="btn">검색</button>
-                    </div>
+                <div class="tm-subtabs" id="transferSubtabs">
+                    <button type="button" class="tm-subtab-btn active" data-tm-subtab="market">이적 시장</button>
+                    <button type="button" class="tm-subtab-btn" data-tm-subtab="fa">FA 시장 <span class="tm-count-pill" id="tmFaCount">0</span></button>
+                    <button type="button" class="tm-subtab-btn" data-tm-subtab="loans">임대 현황 · 관리 <span class="tm-count-pill" id="tmLoanCount">0</span></button>
                 </div>
-                <div id="transferPlayers"></div>
+                <div id="transferMarketPanel">
+                    <div class="transfer-controls">
+                        <h3>이적 시장</h3>
+                        <div class="search-filters">
+                            <input type="text" id="nameSearch" placeholder="선수 이름 검색">
+                            <select id="positionFilter">
+                                <option value="">모든 포지션</option>
+                                <option value="GK">골키퍼</option>
+                                <option value="DF">수비수</option>
+                                <option value="MF">미드필더</option>
+                                <option value="FW">공격수</option>
+                            </select>
+                            <input type="number" id="minRating" placeholder="최소 능력치">
+                            <input type="number" id="maxAge" placeholder="최대 나이">
+                            <button id="searchBtn" class="btn">검색</button>
+                        </div>
+                    </div>
+                    <div id="transferPlayers"></div>
+                </div>
+                <div id="transferFAPanel" style="display: none;"></div>
+                <div id="transferLoansPanel" style="display: none;"></div>
             </div>
 
             <!-- 재정 탭 -->
@@ -605,6 +616,11 @@
             <!-- 구장 및 구단 설비 증축 탭 -->
             <div id="stadium" class="tab-panel">
                 <div id="stadiumTabContent"></div>
+            </div>
+
+            <!-- 월드 데이터베이스 탭 -->
+            <div id="database" class="tab-panel">
+                <div id="databaseTabContent"></div>
             </div>
 
             <!-- 대화 탭 -->
@@ -1996,12 +2012,13 @@
     <!-- 나머지 시스템들 -->
     <script src="start.js"></script>
     <script src="transfer.js"></script>
+    <script src="transferExtras.js"></script>
     <script src="sns.js?v=20261115_03"></script>
     <script src="records.js"></script>
     <script src="playerGrowth.js"></script>
     <script src="endSeason.js"></script>
     <script src="worldEngine.js"></script>
-    <script src="worldEngineUI.js"></script>
+    <script src="databaseTab.js"></script>
     <script src="mlsPlayoff.js"></script>
     <script src="scouting.js"></script>
     <script src="formation.js"></script>

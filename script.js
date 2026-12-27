@@ -2044,6 +2044,9 @@ function showTab(tabName) {
             if (typeof displayTransferPlayers === 'function') {
                 displayTransferPlayers();
             }
+            if (typeof TransferExtras !== 'undefined' && typeof TransferExtras.render === 'function') {
+                TransferExtras.render();
+            }
             break;
 
         case 'transfer_news': // [추가] 이적 뉴스 탭 처리
@@ -2095,6 +2098,12 @@ function showTab(tabName) {
         case 'records':
             if (typeof updateRecordsTab === 'function') {
                 updateRecordsTab();
+            }
+            break;
+
+        case 'database':
+            if (typeof DatabaseTab !== 'undefined' && typeof DatabaseTab.render === 'function') {
+                DatabaseTab.render();
             }
             break;
 
@@ -4611,15 +4620,17 @@ window.onclick = function (event) {
 }
 
 // 팀 테마 적용 함수
+const BROKEN_TEAM_BG_KEYS = new Set(['알베르카', 'FC_알베르카', '로리앙', 'FC_로리앙']);
+
 function getTeamBgCandidates(teamKey) {
     const candidates = [];
-    if (teamKey) {
+    if (teamKey && !BROKEN_TEAM_BG_KEYS.has(teamKey)) {
         candidates.push(`assets/bg/${teamKey}.png`);
         if (typeof allTeams !== 'undefined' && allTeams[teamKey] && allTeams[teamKey].displayName) {
             const disp = allTeams[teamKey].displayName;
-            if (disp !== teamKey) candidates.push(`assets/bg/${disp}.png`);
+            if (disp !== teamKey && !BROKEN_TEAM_BG_KEYS.has(disp)) candidates.push(`assets/bg/${disp}.png`);
             const underscored = disp.replace(/\s+/g, '_');
-            if (underscored !== teamKey && underscored !== disp) {
+            if (underscored !== teamKey && underscored !== disp && !BROKEN_TEAM_BG_KEYS.has(underscored)) {
                 candidates.push(`assets/bg/${underscored}.png`);
             }
         }
