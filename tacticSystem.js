@@ -994,8 +994,12 @@ function startMatch() {
 
     // 비주얼라이저 초기화
     if (window.matchVisualizer) {
+        // V5 엔진은 내부 좌표가 미터(105x68)이므로, 0~100 정규화 스냅샷 좌표를 전달해야
+        // 경기 시작 전(킥오프 버튼 누르기 전)에 선수들이 한쪽에 쏠리지 않고 정확히 정렬됨
+        const initialSnap = (typeof engine.getSnapshot === 'function') ? engine.getSnapshot() : null;
+        const initialPlayers = (initialSnap && Array.isArray(initialSnap.players)) ? initialSnap.players : engine.players;
         // [수정] 팀 컬러 및 경기장/계절·조명 컨텍스트 전달
-        window.matchVisualizer.init('matchVisualizerContainer', engine.players, { home: homeColor, away: awayColor }, {
+        window.matchVisualizer.init('matchVisualizerContainer', initialPlayers, { home: homeColor, away: awayColor }, {
             homeTeam: matchData.homeTeam,
             awayTeam: matchData.awayTeam,
             stadiumName: matchData.stadiumInfo ? matchData.stadiumInfo.stadiumName : '',
@@ -1588,7 +1592,15 @@ function simulateMatch(matchData, engine) {
                 }
             } else {
                 matchData.isRunning = false;
-                openHalftimeModal(matchData, engine);
+                try {
+                    openHalftimeModal(matchData, engine);
+                } catch (err) {
+                    console.error('[Halftime Modal Error]', err);
+                    if (engine && typeof engine.halfTimeReset === 'function') {
+                        engine.halfTimeReset();
+                    }
+                    matchData.isRunning = true;
+                }
                 matchData.timeoutId = setTimeout(gameLoop, 300);
                 return;
             }
@@ -1628,106 +1640,112 @@ function simulateMatch(matchData, engine) {
         }
 
         const startTime = performance.now();
+        let nextDelay = tickDuration;
 
-        // 2. 엔진 업데이트 (1틱 = 4초)
-        // [수정] 분이 바뀔 때만 isNewMinute를 1회 전달하여 체력 소모 중복 호출(골 세리머니 등) 방지
-        const isNewMinute = (matchData.minute !== matchData._lastMinute);
-        if (isNewMinute) {
-            matchData._lastMinute = matchData.minute;
-        }
-        const snapshot = engine.update(matchData.minute, isNewMinute);
-
-        // [수정] 실시간 스태미나 HUD 및 브로드캐스트 텔레메트리(점유율/파울/주목할 선수) 동기화
-        updateLiveMatchTelemetry(matchData, snapshot, isNewMinute);
-        updateMatchStaminaUI(matchData);
-        updateMatchTelemetryUI(matchData);
-
-        // 3. 비주얼라이저 동기화
-        if (window.matchVisualizer) {
-            window.matchVisualizer.sync(snapshot);
-        }
-
-        // 4. 이벤트 처리 (텍스트 로그 변환 및 점수 업데이트)
-        if (snapshot.events && snapshot.events.length > 0) {
-            snapshot.events.forEach(engineEvent => {
-                // 엔진 이벤트를 텍스트 이벤트로 변환
-                const textEvent = convertToTextEvent(engineEvent, matchData);
-
-                if (textEvent) {
-                    displayEvent(textEvent, matchData);
-
-                    // [신규] 개인기 시각 효과 연동
-                    if (engineEvent.type === 'dribble' && engineEvent.skillId) {
-                        if (window.matchVisualizer && window.matchVisualizer.units[engineEvent.player]) {
-                            window.matchVisualizer.units[engineEvent.player].triggerSkillEffect(engineEvent.skillId, engineEvent.skillName);
-                        }
-                    }
-
-                    // [신규] 태클 시각 효과 연동
-                    if (engineEvent.type === 'tackle') {
-                        if (window.matchVisualizer && window.matchVisualizer.units[engineEvent.player]) {
-                            window.matchVisualizer.units[engineEvent.player].triggerSkillEffect('TACKLE');
-                        }
-                    }
-
-                    if (engineEvent.type === 'goal') {
-                        if (window.matchVisualizer && typeof window.matchVisualizer.triggerGoalEffect === 'function') {
-                            window.matchVisualizer.triggerGoalEffect(engineEvent.team);
-                        }
-                        if (engineEvent.team === 'home') matchData.homeScore++;
-                        else matchData.awayScore++;
-
-                        document.getElementById('scoreDisplay').textContent = `${matchData.homeScore} - ${matchData.awayScore}`;
-
-                        // 진동 효과
-                        if (window.customCursorInstance && typeof window.customCursorInstance.triggerVibration === 'function') {
-                            window.customCursorInstance.triggerVibration(600, 0.9, 0.6);
-                        }
-                    }
-                }
-            });
-        }
-
-        // 5. 부상 시스템 체크 (기존 시스템 연동)
-        const injuryResult = injurySystem.checkInjury(matchData);
-        if (injuryResult.occurred) {
-            const event = createInjuryEvent(matchData, injuryResult);
-            displayEvent(event, matchData);
-            if (injuryResult.isUserTeam) {
-                handleForcedSubstitution(injuryResult.player, matchData);
-            } else {
-                handleAIForcedSubstitution(injuryResult.player, matchData);
+        try {
+            // 2. 엔진 업데이트 (1틱 = 4초)
+            // [수정] 분이 바뀔 때만 isNewMinute를 1회 전달하여 체력 소모 중복 호출(골 세리머니 등) 방지
+            const isNewMinute = (matchData.minute !== matchData._lastMinute);
+            if (isNewMinute) {
+                matchData._lastMinute = matchData.minute;
             }
-            // 부상 발생 시 처리를 위해 루프는 계속 돌되 다음 틱에 isRunning 체크로 대기 상태 진입
-        }
+            const snapshot = engine.update(matchData.minute, isNewMinute);
 
-        // 6. 시간 업데이트
-        tickCount++;
+            // [수정] 실시간 스태미나 HUD 및 브로드캐스트 텔레메트리(점유율/파울/주목할 선수) 동기화
+            updateLiveMatchTelemetry(matchData, snapshot, isNewMinute);
+            updateMatchStaminaUI(matchData);
+            updateMatchTelemetryUI(matchData);
 
-        // [수정] 세리머니/골 직전 연출 중에는 시간 멈춤 (V5 전용 2초/틱 밀도)
-        if (!snapshot.isCelebration && !snapshot.isSuspense) {
-            const secStep = (typeof MatchEngineV5 === 'function' && engine instanceof MatchEngineV5) ? 2 : 4;
-            matchData.seconds += secStep;
-            if (matchData.seconds >= 60) {
-                matchData.minute++;
-                matchData.seconds = matchData.seconds % 60; // 남은 초 이월
-                document.getElementById('matchTime').textContent = matchData.minute + '분';
-                if (window.ScoreboardUI) {
-                    window.ScoreboardUI.updateTime(matchData.minute, matchData.seconds);
-                }
-
-                // [신규] AI 팀 교체 타이밍 체크
-                checkAISubstitutions(matchData);
+            // 3. 비주얼라이저 동기화
+            if (window.matchVisualizer) {
+                window.matchVisualizer.sync(snapshot);
             }
+
+            // 4. 이벤트 처리 (텍스트 로그 변환 및 점수 업데이트)
+            if (snapshot.events && snapshot.events.length > 0) {
+                snapshot.events.forEach(engineEvent => {
+                    // 엔진 이벤트를 텍스트 이벤트로 변환
+                    const textEvent = convertToTextEvent(engineEvent, matchData);
+
+                    if (textEvent) {
+                        displayEvent(textEvent, matchData);
+
+                        // [신규] 개인기 시각 효과 연동
+                        if (engineEvent.type === 'dribble' && engineEvent.skillId) {
+                            if (window.matchVisualizer && window.matchVisualizer.units[engineEvent.player]) {
+                                window.matchVisualizer.units[engineEvent.player].triggerSkillEffect(engineEvent.skillId, engineEvent.skillName);
+                            }
+                        }
+
+                        // [신규] 태클 시각 효과 연동
+                        if (engineEvent.type === 'tackle') {
+                            if (window.matchVisualizer && window.matchVisualizer.units[engineEvent.player]) {
+                                window.matchVisualizer.units[engineEvent.player].triggerSkillEffect('TACKLE');
+                            }
+                        }
+
+                        if (engineEvent.type === 'goal') {
+                            if (window.matchVisualizer && typeof window.matchVisualizer.triggerGoalEffect === 'function') {
+                                window.matchVisualizer.triggerGoalEffect(engineEvent.team);
+                            }
+                            if (engineEvent.team === 'home') matchData.homeScore++;
+                            else matchData.awayScore++;
+
+                            document.getElementById('scoreDisplay').textContent = `${matchData.homeScore} - ${matchData.awayScore}`;
+
+                            // 진동 효과
+                            if (window.customCursorInstance && typeof window.customCursorInstance.triggerVibration === 'function') {
+                                window.customCursorInstance.triggerVibration(600, 0.9, 0.6);
+                            }
+                        }
+                    }
+                });
+            }
+
+            // 5. 부상 시스템 체크 (기존 시스템 연동)
+            const injuryResult = injurySystem.checkInjury(matchData);
+            if (injuryResult.occurred) {
+                const event = createInjuryEvent(matchData, injuryResult);
+                displayEvent(event, matchData);
+                if (injuryResult.isUserTeam) {
+                    handleForcedSubstitution(injuryResult.player, matchData);
+                } else {
+                    handleAIForcedSubstitution(injuryResult.player, matchData);
+                }
+                // 부상 발생 시 처리를 위해 루프는 계속 돌되 다음 틱에 isRunning 체크로 대기 상태 진입
+            }
+
+            // 6. 시간 업데이트
+            tickCount++;
+
+            // [수정] 세리머니/골 직전 연출 중에는 시간 멈춤 (V5 전용 2초/틱 밀도)
+            if (!snapshot.isCelebration && !snapshot.isSuspense) {
+                const secStep = (typeof MatchEngineV5 === 'function' && engine instanceof MatchEngineV5) ? 2 : 4;
+                matchData.seconds += secStep;
+                if (matchData.seconds >= 60) {
+                    matchData.minute++;
+                    matchData.seconds = matchData.seconds % 60; // 남은 초 이월
+                    document.getElementById('matchTime').textContent = matchData.minute + '분';
+                    if (window.ScoreboardUI) {
+                        window.ScoreboardUI.updateTime(matchData.minute, matchData.seconds);
+                    }
+
+                    // [신규] AI 팀 교체 타이밍 체크
+                    checkAISubstitutions(matchData);
+                }
+            }
+
+            const endTime = performance.now();
+            const elapsed = endTime - startTime;
+
+            // [수정] 고속 모드 / 골 직전 연출에 따른 틱 딜레이
+            const dramaDelay = getDramaTickDelay(matchData, snapshot);
+            const targetDuration = matchData.isFastForward ? 0 : (dramaDelay !== null ? dramaDelay : tickDuration);
+            nextDelay = Math.max(0, targetDuration - elapsed);
+        } catch (err) {
+            console.error('[MatchLoop Error] 경기 틱 처리 중 오류 발생 (루프 유지):', err);
+            nextDelay = tickDuration;
         }
-
-        const endTime = performance.now();
-        const elapsed = endTime - startTime;
-
-        // [수정] 고속 모드 / 골 직전 연출에 따른 틱 딜레이
-        const dramaDelay = getDramaTickDelay(matchData, snapshot);
-        const targetDuration = matchData.isFastForward ? 0 : (dramaDelay !== null ? dramaDelay : tickDuration);
-        const nextDelay = Math.max(0, targetDuration - elapsed);
 
         matchData.timeoutId = setTimeout(gameLoop, nextDelay);
     }

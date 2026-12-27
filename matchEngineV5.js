@@ -878,18 +878,23 @@
                         continue;
                     }
 
-                    // Trigger diagonal winger run when ST drops short (or timed ST run) — scaled by FM role!
+                    // Trigger diagonal winger run when ST drops short (or timed ST/MF box run) — scaled by FM role!
                     const bp = isHome ? b.x : (PITCH_L - b.x);
                     if ((p.role === 'LW' || p.role === 'RW') && p.runBehindTimer <= 0 && p.runCooldown <= 0) {
                         const stDrop = Boolean(attST && attST.dropShortTimer > 0);
-                        if ((stDrop || (bp > 44 && bp < 82)) && Math.random() < (stDrop ? 0.045 : 0.005) * p.roleMod.runBehind * (0.7 + p.pace / 140)) {
+                        if ((stDrop || (bp > 40 && bp < 86)) && Math.random() < (stDrop ? 0.09 : 0.022) * p.roleMod.runBehind * (0.7 + p.pace / 140)) {
                             p.runBehindTimer = 4.2;
-                            p.runCooldown = 12.0;
+                            p.runCooldown = 6.5;
                         }
-                    } else if (p.role === 'ST' && p.runBehindTimer <= 0 && p.runCooldown <= 0 && bp > 40 && bp < 84) {
-                        if (Math.random() < 0.007 * p.roleMod.runBehind * (0.7 + p.pace / 140)) {
+                    } else if (p.role === 'ST' && p.runBehindTimer <= 0 && p.runCooldown <= 0 && bp > 38 && bp < 86) {
+                        if (Math.random() < 0.028 * p.roleMod.runBehind * (0.7 + p.pace / 140)) {
                             p.runBehindTimer = 4.0;
-                            p.runCooldown = 13.0;
+                            p.runCooldown = 7.0;
+                        }
+                    } else if ((p.role === 'AM' || (p.position === 'MF' && p.role !== 'DM')) && p.runBehindTimer <= 0 && p.runCooldown <= 0 && bp > 48 && bp < 86) {
+                        if (Math.random() < 0.015 * p.roleMod.runBehind * (0.7 + p.pace / 140)) {
+                            p.runBehindTimer = 3.8;
+                            p.runCooldown = 8.5;
                         }
                     }
 
@@ -1055,7 +1060,7 @@
             const pScore = passEval ? passEval.score + randNorm() * noise : -999;
             const cScore = carryEval.score + randNorm() * noise * 0.7;
 
-            if (sScore >= Math.max(pScore, cScore) * 0.62 && shotEval.score > 2) {
+            if (sScore >= Math.max(pScore, cScore) * 0.50 && shotEval.score > 0) {
                 this._executeShot(p, opp, shotEval.xg);
                 return;
             }
@@ -1064,10 +1069,10 @@
                 return;
             }
 
-            // Commit to carry/dribble (~1.0 - 2.0 seconds)
+            // Commit to carry/dribble (~0.7 - 0.95 seconds) so players keep the ball moving crisply
             p.carryTargetX = carryEval.tx;
             p.carryTargetY = carryEval.ty;
-            p.carryCommitTimer = 0.75 + (p.eff('dribbling') / 100) * 1.0;
+            p.carryCommitTimer = 0.45 + (p.eff('dribbling') / 100) * 0.50;
             p.intent = { type: IntentType.CARRY, tx: carryEval.tx, ty: carryEval.ty, effort: tightPress ? 0.96 : 0.84, urgent: false };
         }
 
@@ -1094,10 +1099,10 @@
             const xg = clamp(Math.exp(-dGoal / 13.0) * clamp(openAngle / 0.55, 0.12, 1.0) * clamp(0.68 + oppDist * 0.06, 0.68, 1.05) * (blockers === 0 ? 1.0 : (blockers === 1 ? 0.58 : 0.25)) * (0.78 + sh * 0.005) * 0.60, 0.01, 0.78);
 
             // Slight boost for crisp cutbacks, crosses, through balls & open edge-of-box shots
-            let score = (xg * 215 * prof.shotBias + (sh - 58) * 0.58 - (1 - footQ) * 12 - blockers * 8.5) * p.roleMod.shoot;
-            if (dGoal < 16) score += 36;
-            else if (dGoal < 24 && blockers === 0) score += 24; // open edge-of-box look!
-            else if (dGoal < 24) score += 16;
+            let score = (xg * 235 * prof.shotBias + (sh - 56) * 0.62 - (1 - footQ) * 10 - blockers * 7.5) * p.roleMod.shoot;
+            if (dGoal < 16) score += 46;
+            else if (dGoal < 24 && blockers === 0) score += 30; // open edge-of-box look!
+            else if (dGoal < 24) score += 20;
             if (p.position === 'DF' && dGoal > 18) score -= 24;
             if (hasTrait(p, ['파워슛', '예리한 감아차기', '빨랫줄 슈팅'])) score += 4;
             return { score, xg };
@@ -1138,23 +1143,27 @@
                 for (const q of this.players) {
                     if (q.teamId !== opp || q.position === 'GK') continue;
                     const sp = segPointDist(p.x, p.y, px, py, q.x, q.y);
-                    if (sp.t > 0.08 && sp.t < 0.92 && sp.dist < 2.8) {
-                        laneRisk += (2.8 - sp.dist) * (type === 'long' || type === 'cross' ? 3.5 : 11.5);
+                    if (sp.t > 0.08 && sp.t < 0.92 && sp.dist < 3.2) {
+                        laneRisk += (3.2 - sp.dist) * (type === 'long' || type === 'cross' ? 3.5 : 15.0);
                     }
                 }
 
                 const tmNear = this._nearestOpp(tm);
                 const tmSpace = tmNear ? tmNear.dist : 20;
+                const carrierNear = this._nearestOpp(p);
+                const carrierPressed = carrierNear && carrierNear.dist < 4.5;
                 const progX = (tm.x - p.x) * fwd;
                 const ang = Math.atan2(tm.y - p.y, tm.x - p.x);
                 const faceCost = Math.abs(wrapAngle(ang - p.facing)) * (6.5 - pVis * 0.03);
 
-                let score = 30 + clamp(progX, -10, 26) * (0.85 + prof.directness * 0.75);
-                score += clamp(tmSpace, 0, 12) * 1.6 - laneRisk * (0.85 - pPass * 0.003) - faceCost * 0.45;
-                if (progX >= -8 && progX <= 4 && tmSpace > 5 && laneRisk < 8) score += (1 - prof.directness) * 7 + 4;
+                let score = 30 + clamp(progX, -10, 26) * (1.15 + prof.directness * 0.75);
+                score += clamp(tmSpace, 0, 12) * 1.6 - laneRisk * (0.95 - pPass * 0.003) - faceCost * 0.45;
+                if (tmBox && tmSpace > 2.5) score += 16; // reward finding open attackers in the box!
+                if (carrierPressed && tmSpace > 4.5 && laneRisk < 6) score += 12;
+                if (progX >= -8 && progX <= 4 && tmSpace > 5 && laneRisk < 8) score += (1 - prof.directness) * 5 + 1;
 
                 if (type === 'short') {
-                    score += (1 - prof.directness) * 12 + 9;
+                    score += (1 - prof.directness) * 10 + 8;
                     if (d >= 6 && d <= 22) score += 8;
                 } else if (type === 'long') {
                     const isSwitch = this.ballFlankTime >= 4.0 && ((this.ballFlank === 'left' && tm.y > 42) || (this.ballFlank === 'right' && tm.y < 26)) && tmSpace > 7.5;
@@ -1162,9 +1171,9 @@
                     if (!wideOpen && !isSwitch && prof.directness < 0.78 && !hasLong) continue;
                     score += (isSwitch ? 24 : 0) + (prof.directness < 0.78 && !isSwitch ? -18 : 0) + (hasLong ? 7 : 0);
                 } else if (type === 'through') {
-                    score += 30 + (pVis - 65) * 0.42 + (tm.pace - 70) * 0.25;
+                    score += 38 + (pVis - 65) * 0.45 + (tm.pace - 70) * 0.28;
                 } else if (type === 'cross' || type === 'cutback') {
-                    score += 38 + (type === 'cutback' ? 16 : 8);
+                    score += 46 + (type === 'cutback' ? 18 : 10);
                 }
 
                 if (tm.giveAndGoTimer > 0) score += 12;
@@ -1205,8 +1214,10 @@
             else if (p.role === 'AM' || p.role === 'ST') score += 7;
             else if (p.position === 'DF') score -= 8;
             if (oppDist > 7) score += 12;
+            else if (oppDist < 3.0) score -= 24;
+            else if (oppDist < 4.8) score -= 12;
             const nearDef = this.players.filter(q => q.teamId !== p.teamId && q.position !== 'GK' && dist2(p.x, p.y, q.x, q.y) < 6.5).length;
-            if (nearDef >= 2) score -= 22 + (nearDef - 2) * 12;
+            if (nearDef >= 2) score -= 24 + (nearDef - 2) * 14;
             return { score, tx: bx, ty: by };
         }
 
@@ -1217,9 +1228,9 @@
             const pVis = from.eff('vision');
             const d0 = dist2(from.x, from.y, to.x, to.y);
 
-            // Exact kinematic pass speed matching real mowed grass rolling resistance!
+            // Exact kinematic pass speed matching grass rolling resistance (slightly firmer turf: 1.95 m/s^2)
             // v0 = sqrt(v_arrive^2 + 2 * a_grass * dist), with crisp arrival pace so NO weak crawling passes!
-            const GRASS_DECEL = 1.57;
+            const GRASS_DECEL = 1.95;
             const calcSpeed = (dist) => {
                 if (type === 'long' || type === 'cross') {
                     return clamp(Math.sqrt(9.5 * 9.5 + 2 * 1.15 * dist) + (from.physical - 65) * 0.04, 14.0, 24.5);
@@ -1425,23 +1436,24 @@
                 this._prevBallY = b.y;
                 b.x += b.vx * dt;
                 b.y += b.vy * dt;
-                b.z += b.vz * dt;
                 if (b.z > 0 || b.vz > 0) {
+                    const prevVz = b.vz;
                     b.vz -= GRAVITY * dt;
+                    b.z += 0.5 * (prevVz + b.vz) * dt; // exact parabolic kinematics (no Euler apex inflation)
                     if (b.z <= 0) {
                         b.z = 0;
-                        b.vz = Math.abs(b.vz) > 1.2 ? -b.vz * 0.45 : 0;
+                        b.vz = Math.abs(b.vz) > 1.35 ? -b.vz * 0.42 : 0;
                     }
                 }
-                // Real mowed football turf rolling friction: a = mu_r * g ≈ 1.57 m/s^2 (linear deceleration!)
-                // Airborne ball uses light quadratic-style air drag.
+                // Slightly firmer grass rolling friction: a = mu_r * g ≈ 1.95 m/s^2 (linear deceleration)
+                // Airborne ball uses light air drag.
                 const spdBefore = Math.hypot(b.vx, b.vy);
                 if (b.z > 0.08) {
-                    const airDrag = Math.pow(0.88, dt);
+                    const airDrag = Math.pow(0.86, dt);
                     b.vx *= airDrag;
                     b.vy *= airDrag;
                 } else if (spdBefore > 0.001) {
-                    const newSpd = Math.max(0, spdBefore - 1.57 * dt);
+                    const newSpd = Math.max(0, spdBefore - 1.95 * dt);
                     const ratio = newSpd / spdBefore;
                     b.vx *= ratio;
                     b.vy *= ratio;
@@ -1449,9 +1461,10 @@
                 const spd = Math.hypot(b.vx, b.vy);
                 if (b.z <= 0.05 && spd < 0.25) {
                     b.vx = 0; b.vy = 0;
-                    if (b.state === BallState.IN_FLIGHT && !b.isShot) b.state = BallState.LOOSE;
-                } else if (b.state === BallState.IN_FLIGHT && b.z <= 0.1 && spd < 1.6 && !b.isShot) {
+                    if (b.state === BallState.IN_FLIGHT) { b.state = BallState.LOOSE; b.isShot = false; }
+                } else if (b.state === BallState.IN_FLIGHT && b.z <= 0.1 && spd < 1.6) {
                     b.state = BallState.LOOSE;
+                    b.isShot = false;
                 }
             }
         }
@@ -1522,16 +1535,19 @@
                     const airTrait = hasTrait(p, ['정교한 헤더', '공중의 성벽']) ? 0.28 : 0;
                     const maxZ = p.position === 'GK' ? 2.65 : clamp(1.55 + (p.eff('physical') / 100) * 0.62 + airTrait, 1.75, 2.45);
                     if (b.z > maxZ) continue;
-                    const reach = p.position === 'GK' ? 1.95 : (b.state === BallState.LOOSE ? 1.65 : (p === b.intendedReceiver ? 1.90 : 0.72 + (p.eff('defending') / 100) * 0.28));
+                    const reach = p.position === 'GK' ? 1.95 : (b.state === BallState.LOOSE ? 1.65 : (p === b.intendedReceiver ? 2.10 : 0.52 + (p.eff('defending') / 100) * 0.22));
                     // Don't let a defender standing next to the kicker teleport-block a fresh pass on frame 1
-                    if (p !== b.intendedReceiver && b.state === BallState.IN_FLIGHT && b.flightAge < 0.26) continue;
+                    if (p !== b.intendedReceiver && b.state === BallState.IN_FLIGHT && b.flightAge < 0.30) continue;
                     // Swept segment distance from previous ball position to current ball position!
                     const seg = segPointDist(prevX, prevBY, b.x, b.y, p.x, p.y);
-                    if (seg.dist <= reach) cands.push({ p, d: seg.dist });
+                    if (seg.dist <= reach) cands.push({ p, d: seg.dist, t: seg.t });
                 }
                 if (cands.length > 0) {
-                    cands.sort((a, c) => (-c.d + c.p.eff('physical') * 0.01) - (-a.d + a.p.eff('physical') * 0.01));
+                    // Pick the player earliest along the ball path (then closest distance), so the ball never snaps backward!
+                    cands.sort((a, c) => (a.t - c.t) || ((a.d - a.p.eff('physical') * 0.005) - (c.d - c.p.eff('physical') * 0.005)));
                     const w = cands[0].p;
+                    b.x = clamp(w.x + Math.cos(w.facing) * 0.6, 0.4, PITCH_L - 0.4);
+                    b.y = clamp(w.y + Math.sin(w.facing) * 0.6, 0.4, PITCH_W - 0.4);
                     if (b.offsideReceiver && w === b.offsideReceiver) {
                         const defT = w.teamId === 'home' ? 'away' : 'home';
                         const taker = this.players.find(q => q.teamId === defT && q.position === 'DF') || this.players.find(q => q.teamId === defT);
@@ -1567,15 +1583,15 @@
                     }
 
                     if (inStride) {
-                        w.touchTimer = 0.25;
-                        w.carryCommitTimer = 1.0;
+                        w.touchTimer = 0.18;
+                        w.carryCommitTimer = 0.55;
                         w.carryTargetX = clamp(w.x + (w.teamId === 'home' ? 12 : -12), 4, PITCH_L - 4);
                         w.carryTargetY = clamp(w.y + w.vy * 0.8, 4, PITCH_W - 4);
                     } else {
                         const nOpp = this._nearestOpp(w);
                         const pressed = nOpp && nOpp.dist < 4.0;
                         const prof = TACTICS_V5[this.teamTactics[w.teamId]] || TACTICS_V5.balanced;
-                        w.touchTimer = pressed ? 0.35 : clamp(1.2 - (prof.tempo - 0.7) * 0.8 - (w.eff('dribbling') / 100) * 0.3, 0.55, 1.45);
+                        w.touchTimer = pressed ? 0.22 : clamp(0.72 - (prof.tempo - 0.7) * 0.45 - (w.eff('dribbling') / 100) * 0.22, 0.28, 0.82);
                         w.carryCommitTimer = 0;
                     }
                     this.possessionTeam = w.teamId;
@@ -1652,11 +1668,15 @@
         _restartGoalKick(tid) {
             const gk = this.players.find(q => q.teamId === tid && q.position === 'GK');
             if (!gk) return;
+            this.ball.x = clamp(gk.x + (tid === 'home' ? 0.6 : -0.6), 0.4, PITCH_L - 0.4);
+            this.ball.y = gk.y;
             this.ball.attach(gk); gk.touchTimer = 0.9; this.possessionTeam = tid;
+            this.eventsQueue.push({ type: 'goalkick', team: tid, player: gk.name, desc: `골킥 (${gk.name})` });
         }
         _restartThrowIn(tid, x, y) {
             const t = this.players.filter(q => q.teamId === tid && q.position !== 'GK').sort((a, b) => dist2(a.x, a.y, x, y) - dist2(b.x, b.y, x, y))[0];
             if (!t) return;
+            t.x = x; t.y = y; t.vx = 0; t.vy = 0;
             this.ball.x = x; this.ball.y = y; this.ball.attach(t); t.touchTimer = 0.6; this.possessionTeam = tid;
             this.eventsQueue.push({ type: 'throwin', team: tid, player: t.name, desc: `스로인 (${t.name})` });
         }
@@ -1673,8 +1693,9 @@
         _restartCorner(tid, x, y) {
             const t = this._pickCornerTaker(tid);
             if (!t) return;
+            t.x = x; t.y = y; t.vx = 0; t.vy = 0;
             this.ball.x = x; this.ball.y = y; this.ball.attach(t); t.touchTimer = 0.6; this.possessionTeam = tid;
-            this.eventsQueue.push({ type: 'corner', team: tid, player: t.name });
+            this.eventsQueue.push({ type: 'corner', team: tid, player: t.name, desc: `코너킥 (${t.name})` });
         }
 
         _offsideLineX(attTeam) {
@@ -1776,18 +1797,25 @@
             if (directives) this.setUserLiveDirectives(teamId, directives);
         }
         applyTacticBoost() { /* handled organically by V5 tactic profiles */ }
-        getHalftimeTalkOptions() {
+        getHalftimeTalkOptions(teamId, matchData) {
+            const isHome = teamId === 'home';
+            const myScore = matchData ? (isHome ? matchData.homeScore : matchData.awayScore) : 0;
+            const oppScore = matchData ? (isHome ? matchData.awayScore : matchData.homeScore) : 0;
+            const diff = myScore - oppScore;
+            const situationLabel = diff > 0 ? '리드 중' : (diff < 0 ? '추격 필요' : '동점 상황');
             return [
-                { id: 'encourage', label: '격려하기', desc: '선수단의 자신감과 체력을 소폭 회복합니다.' },
-                { id: 'focus', label: '집중 강조', desc: '수비 집중력을 높여 후반전을 대비합니다.' },
-                { id: 'attack', label: '공격 주문', desc: '더 적극적인 압박과 슈팅을 주문합니다.' }
+                { id: 'positive', tone: '긍정적', situationLabel, speech: '서로를 믿고 자신 있게 플레이하자.', effectSummary: '후반 체력 소폭 회복(+6), 팀 사기 +1', moraleDelta: 1 },
+                { id: 'neutral', tone: '중립', situationLabel, speech: '전술 원칙과 패스 간격을 유지하며 집중하자.', effectSummary: '후반 체력 회복(+3), 집중력 유지', moraleDelta: 0 },
+                { id: 'negative', tone: '부정적', situationLabel, speech: '지금보다 훨씬 강하게 압박하고 투지를 보여줘.', effectSummary: '후반 체력 회복(+3), 투지 강화, 팀 사기 -1', moraleDelta: -1 }
             ];
         }
         applyHalftimeTalk(teamId, talkType) {
+            const recover = talkType === 'positive' || talkType === 'encourage' ? 6 : 3;
+            const moraleDelta = talkType === 'positive' ? 1 : (talkType === 'negative' ? -1 : 0);
             for (const p of this.players) {
-                if (p.teamId === teamId) p.stamina = clamp(p.stamina + (talkType === 'encourage' ? 6 : 3), 0, 100);
+                if (p.teamId === teamId) p.stamina = clamp(p.stamina + recover, 0, 100);
             }
-            return { ok: true, message: '하프타임 팀토크가 반영되었습니다.' };
+            return { ok: true, moraleDelta, message: '하프타임 팀토크가 반영되었습니다.' };
         }
         startExitAnimation() { this.exitAnimActive = true; this.exitAnimTicks = 0; this.exitAnimDone = false; }
         updatePostMatch() { if (++this.exitAnimTicks >= 60) this.exitAnimDone = true; return this.getSnapshot(); }

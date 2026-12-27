@@ -316,15 +316,24 @@ class VisualBall {
         this.trail = []; // 고속 이동 잔상
     }
     update(units, alpha = 1) {
-        // 드리블 시 볼 캐리어 정중앙이 아니라 진행 방향(facing) 발앞에 리듬감 있게 배치
+        // 드리블 시 볼 캐리어 발밑으로 부드럽게 추적 (갑작스러운 순간이동 방지)
         if (this.state === 1 && units) {
             const carrier = Object.values(units).find(u => u.hasBall);
             if (carrier) {
                 const ang = Number.isFinite(carrier.facing) ? carrier.facing : (carrier.teamType === 'home' ? 0 : Math.PI);
                 const spd = Math.hypot(carrier.vx || 0, carrier.vy || 0);
                 const touchOffset = 1.25 + Math.min(0.65, spd * 0.35) + Math.sin(carrier.pulse * 1.4) * 0.22;
-                this.x = Math.max(0.5, Math.min(99.5, carrier.x + Math.cos(ang) * touchOffset));
-                this.y = Math.max(0.5, Math.min(99.5, carrier.y + Math.sin(ang) * touchOffset));
+                const tx = Math.max(0.5, Math.min(99.5, carrier.x + Math.cos(ang) * touchOffset));
+                const ty = Math.max(0.5, Math.min(99.5, carrier.y + Math.sin(ang) * touchOffset));
+                const distToFeet = Math.hypot(tx - this.x, ty - this.y);
+                if (distToFeet > 2.2 && distToFeet < 22) {
+                    const ease = Math.min(1, 0.35 + alpha * 0.45);
+                    this.x += (tx - this.x) * ease;
+                    this.y += (ty - this.y) * ease;
+                } else {
+                    this.x = tx;
+                    this.y = ty;
+                }
                 this.z = 0;
                 this.trail.length = 0;
                 return;
@@ -620,6 +629,150 @@ class MatchVisualizer {
         badge.textContent = `${monthText} · ${weatherLabel} · ${lightLabel}`;
     }
 
+    _colorDistRgb(a, b) {
+        if (!a || !b) return 999;
+        const dr = a[0] - b[0], dg = a[1] - b[1], db = a[2] - b[2];
+        return Math.sqrt(dr * dr + dg * dg + db * db);
+    }
+
+    _toRgbTuple(color) {
+        const c = Array.isArray(color) ? color[0] : color;
+        if (typeof c !== 'string') return [128, 128, 128];
+        const m = c.match(/^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i);
+        if (m) return [parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)];
+        return [128, 128, 128];
+    }
+
+    _rgbToHex(r, g, b) {
+        const h = (n) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0');
+        return `#${h(r)}${h(g)}${h(b)}`;
+    }
+
+    _extractKitPalette(teamKey, kitType = 0) {
+        return new Promise((resolve) => {
+            if (!teamKey || typeof getTeamIdByName !== 'function') return resolve(null);
+            const tid = getTeamIdByName(teamKey);
+            if (!tid) return resolve(null);
+
+            const key = `${tid}_${kitType}`;
+            if (!MatchVisualizer._kitColorCache) MatchVisualizer._kitColorCache = {};
+            if (MatchVisualizer._kitColorCache[key] !== undefined) {
+                return resolve(MatchVisualizer._kitColorCache[key]);
+            }
+
+            const img = new Image();
+            img.crossOrigin = 'anonymous';
+            img.onload = () => {
+                try {
+                    const size = 48;
+                    const cvs = document.createElement('canvas');
+                    cvs.width = size;
+                    cvs.height = size;
+                    const c = cvs.getContext('2d');
+                    c.drawImage(img, 0, 0, size, size);
+
+                    // 스폰서 로고(중앙 가슴)와 엠블럼을 피하기 위해 하단 몸통 + 양쪽 어깨 영역만 샘플링
+                    const sampleBoxes = [
+                        { x: 0.28, y: 0.60, w: 0.44, h: 0.24 }, // 하단 몸통 (스폰서 아래, 줄무늬 유지)
+                        { x: 0.18, y: 0.16, w: 0.20, h: 0.12 }, // 왼쪽 어깨
+                        { x: 0.62, y: 0.16, w: 0.20, h: 0.12 }  // 오른쪽 어깨
+                    ];
+
+                    const buckets = {};
+                    let total = 0;
+                    for (const box of sampleBoxes) {
+                        const sx = Math.floor(size * box.x);
+                        const sy = Math.floor(size * box.y);
+                        const sw = Math.max(1, Math.floor(size * box.w));
+                        const sh = Math.max(1, Math.floor(size * box.h));
+                        const data = c.getImageData(sx, sy, sw, sh).data;
+
+                        for (let i = 0; i < data.length; i += 4) {
+                            const r = data[i], g = data[i + 1], b = data[i + 2], a = data[i + 3];
+                            if (a < 200) continue;
+                            // 24단위 양자화로 유사 색을 하나의 대표 클러스터로 묶음
+                            const qr = Math.round(r / 24) * 24;
+                            const qg = Math.round(g / 24) * 24;
+                            const qb = Math.round(b / 24) * 24;
+                            const bk = `${qr},${qg},${qb}`;
+                            if (!buckets[bk]) buckets[bk] = { count: 0, r: 0, g: 0, b: 0 };
+                            buckets[bk].count++;
+                            buckets[bk].r += r;
+                            buckets[bk].g += g;
+                            buckets[bk].b += b;
+                            total++;
+                        }
+                    }
+
+                    if (total < 15) {
+                        MatchVisualizer._kitColorCache[key] = null;
+                        return resolve(null);
+                    }
+
+                    const ranked = Object.values(buckets)
+                        .map(v => ({
+                            count: v.count,
+                            ratio: v.count / total,
+                            rgb: [v.r / v.count, v.g / v.count, v.b / v.count]
+                        }))
+                        .sort((a, b) => b.count - a.count);
+
+                    const primary = ranked[0];
+                    const secondary = ranked.find(item =>
+                        item !== primary &&
+                        item.ratio >= 0.22 &&
+                        this._colorDistRgb(primary.rgb, item.rgb) >= 65
+                    );
+
+                    const result = secondary
+                        ? [this._rgbToHex(...primary.rgb), this._rgbToHex(...secondary.rgb)]
+                        : this._rgbToHex(...primary.rgb);
+
+                    MatchVisualizer._kitColorCache[key] = result;
+                    resolve(result);
+                } catch (e) {
+                    // file:// CORS taint 등 getImageData 불가 환경에서는 기존 색상 폴백 유지
+                    MatchVisualizer._kitColorCache[key] = null;
+                    resolve(null);
+                }
+            };
+            img.onerror = () => {
+                MatchVisualizer._kitColorCache[key] = null;
+                resolve(null);
+            };
+            img.src = `assets/kits/${tid}_${kitType}.png`;
+        });
+    }
+
+    async _applyColorsFromKitImages(homeTeam, awayTeam) {
+        const [homeColor, awayColorRaw, awayHomeColor] = await Promise.all([
+            this._extractKitPalette(homeTeam, 0),
+            this._extractKitPalette(awayTeam, 1),
+            this._extractKitPalette(awayTeam, 0)
+        ]);
+
+        // 새 경기로 이미 교체되었으면 무시
+        if (!this.matchMeta || this.matchMeta.homeTeam !== homeTeam || this.matchMeta.awayTeam !== awayTeam) {
+            return;
+        }
+
+        if (homeColor) this.teamColors.home = homeColor;
+
+        let finalAway = awayColorRaw || this.teamColors.away;
+        const hRgb = this._toRgbTuple(this.teamColors.home);
+        if (this._colorDistRgb(hRgb, this._toRgbTuple(finalAway)) < 90) {
+            if (awayHomeColor && this._colorDistRgb(hRgb, this._toRgbTuple(awayHomeColor)) >= 90) {
+                finalAway = awayHomeColor;
+            }
+        }
+        if (finalAway) this.teamColors.away = finalAway;
+
+        Object.values(this.units).forEach(u => {
+            if (u.teamType === 'home' && this.teamColors.home) u.color = this.teamColors.home;
+            else if (u.teamType === 'away' && this.teamColors.away) u.color = this.teamColors.away;
+        });
+    }
+
     triggerGoalEffect(scoringTeam) {
         // 득점한 팀의 반대편 골대(실점 팀 골대)가 흔들림
         const isHomeGoal = (scoringTeam === 'home');
@@ -660,6 +813,11 @@ class MatchVisualizer {
             const color = this.teamColors[p.teamId];
             this.units[p.id] = new VisualUnit(p.id, p.name, p.teamId, p.x, p.y, color);
         });
+
+        // 실제 유니폼 이미지(assets/kits/{tid}_{kt}.png)에서 바둑돌 대표/보조 색상을 비동기로 자동 추출
+        if (this.matchMeta && (this.matchMeta.homeTeam || this.matchMeta.awayTeam)) {
+            this._applyColorsFromKitImages(this.matchMeta.homeTeam, this.matchMeta.awayTeam);
+        }
 
         if (!this._resizeBound) {
             this._resizeBound = () => this.resize();
@@ -725,13 +883,13 @@ class MatchVisualizer {
                 this.ball.targetY = snapshot.ball.y;
                 this.ball.targetZ = 0;
             }
-        } else if (snapshot.ball.state === 2) { 
-            // IN_FLIGHT (패스, 슛, 롱볼)
+        } else if (snapshot.ball.state === 2 || snapshot.ball.state === 0) { 
+            // IN_FLIGHT / LOOSE (패스, 슛, 롱볼, 바운드 루즈볼 모두 실제 Z 높이 유지)
             this.ball.targetX = snapshot.ball.x;
             this.ball.targetY = snapshot.ball.y;
-            this.ball.targetZ = Number.isFinite(snapshot.ball.z) ? snapshot.ball.z : 0;
+            this.ball.targetZ = Number.isFinite(snapshot.ball.z) ? Math.max(0, snapshot.ball.z) : 0;
         } else {
-            // LOOSE / DEAD
+            // DEAD
             this.ball.targetX = snapshot.ball.x;
             this.ball.targetY = snapshot.ball.y;
             this.ball.targetZ = 0;
