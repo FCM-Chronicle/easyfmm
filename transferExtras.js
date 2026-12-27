@@ -281,6 +281,11 @@
         const myTeam = (typeof teams !== 'undefined' && teams[gameData.selectedTeam]) ? teams[gameData.selectedTeam] : null;
         if (!myTeam) return;
 
+        if (myTeam.length >= 30) {
+            alert('스쿼드 정원(30명)이 가득 차 자유계약(FA) 영입할 수 없습니다.');
+            return;
+        }
+
         if (myTeam.some(p => p && p.name === fa.name)) {
             alert(`${fa.name} 선수는 이미 우리 팀에 소속되어 있습니다.`);
             return;
@@ -333,6 +338,7 @@
         if (typeof calculateTotalWages === 'function') calculateTotalWages();
         if (typeof updateFinanceDisplay === 'function') updateFinanceDisplay();
         if (typeof displayTeamPlayers === 'function') displayTeamPlayers();
+        if (typeof updateDisplay === 'function') updateDisplay();
         alert(`${fa.name} 선수를 자유계약(FA)으로 영입했습니다! (주급 ${wage.toFixed(1)}억 / 2년 계약)`);
         TransferExtras.render();
     }
@@ -521,6 +527,7 @@
         }
 
         if (typeof removePlayerFromSquad === 'function') removePlayerFromSquad(player);
+        if (typeof refreshFormation === 'function') refreshFormation();
         if (typeof calculateTotalWages === 'function') calculateTotalWages();
         if (typeof updateFinanceDisplay === 'function') updateFinanceDisplay();
         if (typeof displayTeamPlayers === 'function') displayTeamPlayers();
@@ -585,11 +592,15 @@
 
     function recallLoan(loanId) {
         if (typeof WorldEngine === 'undefined' || !loanId || typeof WorldEngine.recallLoan !== 'function') return;
-        const ok = WorldEngine.recallLoan(loanId);
-        if (!ok) {
+        const res = WorldEngine.recallLoan(loanId);
+        if (!res || !res.ok) {
             alert('임대 해지/복귀 처리에 실패했습니다.');
             return;
         }
+        if (res.loan && res.loan.toTeam === gameData?.selectedTeam && res.player && typeof removePlayerFromSquad === 'function') {
+            removePlayerFromSquad(res.player);
+        }
+        if (typeof refreshFormation === 'function') refreshFormation();
         if (typeof calculateTotalWages === 'function') calculateTotalWages();
         if (typeof updateFinanceDisplay === 'function') updateFinanceDisplay();
         if (typeof displayTeamPlayers === 'function') displayTeamPlayers();

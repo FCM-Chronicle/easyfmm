@@ -2831,21 +2831,41 @@ function releasePlayerWithFee(player) {
 
 // 스쿼드에서 선수 제거하는 헬퍼 함수 (script.js에 추가)
 function removePlayerFromSquad(player) {
-    if (gameData.squad.gk && gameData.squad.gk.name === player.name) {
-        gameData.squad.gk = null;
+    if (!player || !gameData) return;
+
+    if (gameData.squad) {
+        if (gameData.squad.gk && gameData.squad.gk.name === player.name) {
+            gameData.squad.gk = null;
+        }
+
+        if (Array.isArray(gameData.squad.df)) {
+            gameData.squad.df = gameData.squad.df.map(p =>
+                p && p.name === player.name ? null : p
+            );
+        }
+
+        if (Array.isArray(gameData.squad.mf)) {
+            gameData.squad.mf = gameData.squad.mf.map(p =>
+                p && p.name === player.name ? null : p
+            );
+        }
+
+        if (Array.isArray(gameData.squad.fw)) {
+            gameData.squad.fw = gameData.squad.fw.map(p =>
+                p && p.name === player.name ? null : p
+            );
+        }
     }
 
-    gameData.squad.df = gameData.squad.df.map(p =>
-        p && p.name === player.name ? null : p
-    );
-
-    gameData.squad.mf = gameData.squad.mf.map(p =>
-        p && p.name === player.name ? null : p
-    );
-
-    gameData.squad.fw = gameData.squad.fw.map(p =>
-        p && p.name === player.name ? null : p
-    );
+    if (gameData.squadLines && typeof gameData.squadLines === 'object') {
+        Object.keys(gameData.squadLines).forEach(lineKey => {
+            if (Array.isArray(gameData.squadLines[lineKey])) {
+                gameData.squadLines[lineKey] = gameData.squadLines[lineKey].map(p =>
+                    p && p.name === player.name ? null : p
+                );
+            }
+        });
+    }
 }
 
 function openPlayerModal(position, index) {
@@ -4619,8 +4639,13 @@ window.onclick = function (event) {
     }
 }
 
-// 팀 테마 적용 함수
-const BROKEN_TEAM_BG_KEYS = new Set(['알베르카', 'FC_알베르카', '로리앙', 'FC_로리앙']);
+// 팀 테마 적용 함수 (미확보/로고 이미지 차단 -> basic.png 폴백)
+const BROKEN_TEAM_BG_KEYS = new Set([
+    '알베르카', 'FC_알베르카',
+    '프라이부르크',
+    '알_힐랄'
+]);
+window.BROKEN_TEAM_BG_KEYS = BROKEN_TEAM_BG_KEYS;
 
 function getTeamBgCandidates(teamKey) {
     const candidates = [];

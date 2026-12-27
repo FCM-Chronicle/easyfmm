@@ -323,10 +323,17 @@
             const w = this.ensureState(customGd);
             if (!w || !player || !player.name) return null;
 
-            const exists = w.freeAgents.some(fa => fa.name === player.name);
+            const pid = player.playerid || player.playerId || player.id || null;
+            const exists = w.freeAgents.some(fa => {
+                if (!fa) return false;
+                const faPid = fa.playerid || (fa.playerSnapshot && (fa.playerSnapshot.playerid || fa.playerSnapshot.playerId || fa.playerSnapshot.id)) || null;
+                if (pid && faPid) return String(pid) === String(faPid);
+                return fa.name === player.name && fa.position === (player.position || 'MF') && (fa.originTeam || null) === (originTeamKey || null);
+            });
             if (exists) return null;
 
             const entry = {
+                playerid: pid,
                 name: player.name,
                 position: player.position || 'MF',
                 detailPosition: player.detailPosition || player.position || 'CM',
@@ -665,28 +672,56 @@
             const aiTeams = Object.keys(tRef).filter(tk => tk !== gd.selectedTeam && Array.isArray(tRef[tk]) && tRef[tk].length > 0);
             if (aiTeams.length === 0) return 0;
 
-            // (A) FA 풀에서 AI 구단 명성에 맞는 후보 1명 선택 영입 (4라운드 주기, 헤드오브라인 블로킹 해소)
+            // (A) FA 풀에서 AI 구단 명성/포지션 필요성에 맞는 후보 영입 (4라운드 주기, 최대 3개 구단)
             if (round % LIMITS.AI_MARKET_INTERVAL_ROUNDS === 0 && w.freeAgents.length > 0) {
-                const buyer = aiTeams[Math.floor(Math.random() * aiTeams.length)];
-                if (buyer && Array.isArray(tRef[buyer]) && tRef[buyer].length < 30) {
+                const targetCounts = { GK: 2, DF: 6, MF: 6, FW: 4 };
+                const maxBuyers = Math.min(3, aiTeams.length);
+                const triedBuyers = new Set();
+                for (let b = 0; b < maxBuyers && w.freeAgents.length > 0; b++) {
+                    const buyer = aiTeams[Math.floor(Math.random() * aiTeams.length)];
+                    if (!buyer || triedBuyers.has(buyer)) continue;
+                    triedBuyers.add(buyer);
+
+                    const roster = tRef[buyer];
+                    if (!Array.isArray(roster) || roster.length >= 30) continue;
+
                     const buyerRep = this.getClubReputation(buyer, gd);
-                    const fitIdx = w.freeAgents.findIndex(fa => {
+                    const buyerAvg = computeTeamAvgRating(buyer);
+                    const posCounts = { GK: 0, DF: 0, MF: 0, FW: 0 };
+                    roster.forEach(p => { if (p && posCounts[p.position] !== undefined) posCounts[p.position]++; });
+
+                    let bestIdx = -1;
+                    let bestScore = -Infinity;
+                    for (let i = 0; i < w.freeAgents.length; i++) {
+                        const fa = w.freeAgents[i];
+                        if (!fa) continue;
                         const minRep = this.getFAMinRep(fa.rating);
-                        return buyerRep >= minRep && !tRef[buyer].some(p => p && p.name === fa.name);
-                    });
-                    if (fitIdx !== -1) {
-                        const [candidate] = w.freeAgents.splice(fitIdx, 1);
+                        if (buyerRep < minRep) continue;
+                        if (roster.some(p => p && p.name === fa.name)) continue;
+
+                        const posDeficit = (targetCounts[fa.position] || 4) - (posCounts[fa.position] || 0);
+                        const ovrFit = (Number(fa.rating) || 65) - buyerAvg;
+                        const agePenalty = (Number(fa.age) || 25) >= 33 ? 6 : 0;
+                        const score = ovrFit * 2 + posDeficit * 4 - agePenalty;
+                        if (score > bestScore && ovrFit >= -8) {
+                            bestScore = score;
+                            bestIdx = i;
+                        }
+                    }
+
+                    if (bestIdx !== -1) {
+                        const [candidate] = w.freeAgents.splice(bestIdx, 1);
                         const signed = {
                             ...(candidate.playerSnapshot || candidate),
-                            contractYears: 2 + Math.floor(Math.random() * 2),
+                            contractYears: (Number(candidate.age) || 25) >= 32 ? 1 : (2 + Math.floor(Math.random() * 2)),
                             happiness: 72,
                             matchesPlayedThisSeason: 0,
                             roundsInSquadThisSeason: 0,
                             originalTeam: buyer
                         };
                         delete signed.onLoanFrom;
-                        tRef[buyer].push(signed);
-                        if (at[buyer] && Array.isArray(at[buyer].players) && at[buyer].players !== tRef[buyer]) {
+                        roster.push(signed);
+                        if (at[buyer] && Array.isArray(at[buyer].players) && at[buyer].players !== roster) {
                             if (!at[buyer].players.some(p => p && p.name === signed.name)) {
                                 at[buyer].players.push(signed);
                             }
@@ -911,10 +946,8 @@
                         if (returnedPlayer) {
                             returnedPlayer.matchesPlayedThisSeason = 0;
                             returnedPlayer.roundsInSquadThisSeason = 0;
-                            // 임대 복귀 선수는 유저가 갱신 기회를 잃지 않도록 최소 플래그 표시
-                            if (loan.fromTeam === gd.selectedTeam) {
-                                returnedPlayer._justReturnedFromLoan = true;
-                            }
+                            // 임대 복귀 선수는 원소속팀(유저/AI 모두)에서 즉시 계약 만료로 방출되지 않도록 1년 유예 플래그 표시
+                            returnedPlayer._justReturnedFromLoan = true;
                             if (!tRef[loan.fromTeam].some(p => p && p.name === returnedPlayer.name)) {
                                 tRef[loan.fromTeam].push(returnedPlayer);
                             }

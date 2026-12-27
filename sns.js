@@ -1268,8 +1268,10 @@ class SNSManager {
         } else if (post.type === 'transfer_confirmed' || post.type === 'transfer_rumor') {
             const targetTeamKey = post.toTeam || (typeof gameData !== 'undefined' ? gameData.selectedTeam : '');
             const toTeamName = this.getTeamName(targetTeamKey);
-            const badBgTeams = new Set(['알베르카', 'FC_알베르카', '로리앙', 'FC_로리앙']);
-            const bgUrl = (targetTeamKey && !badBgTeams.has(targetTeamKey))
+            const brokenSet = (typeof window !== 'undefined' && window.BROKEN_TEAM_BG_KEYS)
+                ? window.BROKEN_TEAM_BG_KEYS
+                : new Set(['알베르카', 'FC_알베르카', '프라이부르크', '알_힐랄']);
+            const bgUrl = (targetTeamKey && !brokenSet.has(targetTeamKey))
                 ? `assets/bg/${targetTeamKey}.png`
                 : 'assets/bg/basic.png';
 

@@ -181,11 +181,15 @@ class ContractSystem {
             const aiTeam = teams[teamKey];
             if (!Array.isArray(aiTeam) || aiTeam.length === 0) return;
 
-            // 팀 전력 및 포지션 현황 사전 계산
+            // 팀 전력 및 포지션 현황 사전 계산 (임대 영입 선수는 제외)
             const ownedPlayers = aiTeam.filter(p => p && !p.onLoanFrom);
             const teamAvgOvr = ownedPlayers.length > 0
                 ? ownedPlayers.reduce((sum, p) => sum + (Number(p.rating) || 65), 0) / ownedPlayers.length
                 : 70;
+            const clubRep = (typeof WorldEngine !== 'undefined' && typeof WorldEngine.getClubReputation === 'function')
+                ? WorldEngine.getClubReputation(teamKey)
+                : (teamAvgOvr >= 80 ? 860 : 650);
+            const isBigClub = clubRep >= 850 || teamAvgOvr >= 80;
             const top11Set = new Set(
                 [...ownedPlayers]
                     .sort((a, b) => (Number(b.rating) || 0) - (Number(a.rating) || 0))
@@ -193,7 +197,7 @@ class ContractSystem {
                     .map(p => p.name)
             );
             const posCounts = { GK: 0, DF: 0, MF: 0, FW: 0 };
-            aiTeam.forEach(p => {
+            ownedPlayers.forEach(p => {
                 if (p && posCounts[p.position] !== undefined) posCounts[p.position]++;
             });
 
@@ -238,12 +242,23 @@ class ContractSystem {
                 const pot = Number(p.potential) || ovr;
                 const relDiff = ovr - teamAvgOvr;
                 const isCore = top11Set.has(p.name) || relDiff >= 2;
+                const isStar = ovr >= 85 && age <= 32;
                 const isProspect = age <= 22 && pot >= Math.max(teamAvgOvr + 2, 72);
 
-                // 조기 재계약: 잔여 1년 남은 핵심/유망주는 35% 확률로 선제 연장
-                if (p.contractYears === 1 && (isCore || isProspect) && age <= 31) {
-                    const happyOk = typeof p.happiness !== 'number' || p.happiness >= 48;
-                    if (happyOk && Math.random() < 0.35) {
+                // 임대 복귀 직후 선수는 AI 팀에서도 1년 유예하여 즉시 FA 방출 방지
+                if (p._justReturnedFromLoan) {
+                    delete p._justReturnedFromLoan;
+                    if (p.contractYears <= 0) {
+                        p.contractYears = 1;
+                        continue;
+                    }
+                }
+
+                // 조기 재계약: 잔여 1년 남은 핵심/스타/유망주는 선제 연장 (빅클럽·핵심은 높은 확률)
+                if (p.contractYears === 1 && (isCore || isStar || isProspect) && age <= 32) {
+                    const happyOk = typeof p.happiness !== 'number' || p.happiness >= (isBigClub ? 35 : 45);
+                    const earlyProb = (isBigClub && (isCore || isStar)) ? 0.80 : (isStar ? 0.75 : 0.60);
+                    if (happyOk && Math.random() < earlyProb) {
                         applyAIRenewal(p);
                         continue;
                     }
@@ -252,34 +267,36 @@ class ContractSystem {
                 if (p.contractYears <= 0) {
                     const posCount = posCounts[p.position] ?? 99;
                     const posMin = minPosKeep[p.position] ?? 2;
-                    const mustKeep = aiTeam.length <= minSquadSize || posCount <= posMin;
+                    const mustKeep = ownedPlayers.length <= minSquadSize || posCount <= posMin;
 
                     let renewProb = 0.55;
                     if (mustKeep) {
-                        renewProb = 0.96;
+                        renewProb = 0.98;
+                    } else if (isBigClub && (isCore || isStar)) {
+                        renewProb = age <= 31 ? 0.98 : (age <= 33 ? 0.88 : 0.60);
                     } else if (isProspect) {
-                        renewProb = 0.92;
-                    } else if (isCore) {
-                        renewProb = age <= 30 ? 0.90 : (age <= 33 ? 0.76 : 0.45);
+                        renewProb = 0.94;
+                    } else if (isCore || isStar) {
+                        renewProb = age <= 30 ? 0.96 : (age <= 33 ? 0.82 : 0.52);
                     } else if (relDiff >= -3) {
-                        renewProb = age <= 29 ? 0.78 : (age <= 32 ? 0.60 : 0.35);
+                        renewProb = age <= 29 ? 0.80 : (age <= 32 ? 0.62 : 0.35);
                     } else {
                         // 팀 평균보다 많이 낮은 로테이션/잉여 자원
                         renewProb = age <= 26 ? 0.48 : (age <= 30 ? 0.28 : 0.12);
                     }
 
-                    // 35세 이상 노장 감가
+                    // 35세 이상 노장 감가 (핵심/필수 잔류 자원은 완화)
                     if (age >= 36 && !mustKeep) renewProb *= 0.45;
-                    else if (age >= 34 && !mustKeep) renewProb *= 0.75;
+                    else if (age >= 34 && !mustKeep) renewProb *= (isCore ? 0.85 : 0.75);
 
-                    // 행복도 반영 (불만이면 이적/FA 선호)
+                    // 행복도 반영 (불만이면 이적/FA 선호, 빅클럽 핵심은 페널티 완화)
                     if (typeof p.happiness === 'number') {
-                        if (p.happiness < 40) renewProb -= 0.25;
-                        else if (p.happiness < 55) renewProb -= 0.10;
-                        else if (p.happiness >= 85) renewProb += 0.08;
+                        if (p.happiness < 40) renewProb -= (isBigClub && (isCore || isStar) ? 0.10 : 0.22);
+                        else if (p.happiness < 55) renewProb -= (isBigClub && (isCore || isStar) ? 0.04 : 0.10);
+                        else if (p.happiness >= 85) renewProb += 0.06;
                     }
 
-                    renewProb = Math.max(0.05, Math.min(0.98, renewProb));
+                    renewProb = Math.max(0.05, Math.min(0.99, renewProb));
 
                     if (Math.random() < renewProb) {
                         applyAIRenewal(p);
@@ -290,6 +307,10 @@ class ContractSystem {
                         }
                         if (posCounts[p.position] !== undefined) posCounts[p.position]--;
                         aiTeam.splice(i, 1);
+                        if (typeof allTeams !== 'undefined' && allTeams[teamKey] && Array.isArray(allTeams[teamKey].players) && allTeams[teamKey].players !== aiTeam) {
+                            const aIdx = allTeams[teamKey].players.findIndex(ap => ap && ap.name === p.name && !ap.onLoanFrom);
+                            if (aIdx !== -1) allTeams[teamKey].players.splice(aIdx, 1);
+                        }
                         aiReleasedCount++;
                     }
                 }
