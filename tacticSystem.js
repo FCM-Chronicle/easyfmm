@@ -4021,19 +4021,35 @@ window.injurySystem = injurySystem;
 window.startMatch = startMatch;
 window.handleInterview = handleInterview;
 
+// [신규] 배속(고속 진행) 토글 헬퍼 - PC(Shift+F) 및 모바일 버튼 공용
+function updateFastForwardUI(isFast) {
+    const timeEl = document.getElementById('matchTime');
+    if (timeEl) {
+        timeEl.style.color = isFast ? '#f1c40f' : '';
+        timeEl.style.textShadow = isFast ? '0 0 10px #f1c40f' : '';
+    }
+    const btn = document.getElementById('fastForwardBtn');
+    if (btn) {
+        btn.classList.toggle('active', !!isFast);
+        btn.setAttribute('aria-pressed', isFast ? 'true' : 'false');
+        btn.textContent = isFast ? '⚡ 배속 ON' : '⚡ 배속 OFF';
+    }
+}
+
+function toggleFastForward() {
+    if (!window.currentMatchData || !window.currentMatchData.isRunning) return false;
+    window.currentMatchData.isFastForward = !window.currentMatchData.isFastForward;
+    updateFastForwardUI(window.currentMatchData.isFastForward);
+    return window.currentMatchData.isFastForward;
+}
+
+window.toggleFastForward = toggleFastForward;
+window.updateFastForwardUI = updateFastForwardUI;
+
 // [신규] 경기 속도 조절 치트키 (Shift + F) 및 세리머니 스킵 (Space / ESC)
 document.addEventListener('keydown', (e) => {
     if (e.shiftKey && (e.key === 'f' || e.key === 'F')) {
-        if (window.currentMatchData && window.currentMatchData.isRunning) {
-            window.currentMatchData.isFastForward = !window.currentMatchData.isFastForward;
-
-            // 시각적 피드백 (시간 텍스트 색상 변경)
-            const timeEl = document.getElementById('matchTime');
-            if (timeEl) {
-                timeEl.style.color = window.currentMatchData.isFastForward ? '#f1c40f' : '';
-                timeEl.style.textShadow = window.currentMatchData.isFastForward ? '0 0 10px #f1c40f' : '';
-            }
-        }
+        toggleFastForward();
     }
 
     // [신규] 세리머니 즉시 스킵 (Space 또는 ESC 키)

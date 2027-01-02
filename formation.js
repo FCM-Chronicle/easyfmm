@@ -2185,8 +2185,8 @@ formationStyle.textContent = `
     #top-area, #am-area, #cm-area, #dm-area, #df-area { min-height: 60px; }
     #gk-area { min-height: 52px; }
     .formation-container .player-slot {
-        width: 74px;
-        height: 66px;
+        width: 82px;
+        height: 78px;
     }
     .formation-container .player-slot.empty {
         width: 68px;
@@ -2203,17 +2203,29 @@ formationStyle.textContent = `
         transform: scale(1.15) translateY(13px) !important;
     }
     .formation-container .player-slot-nameplate {
-        width: 74px;
-        max-width: 76px;
-        padding: 2px 4px;
+        width: 82px;
+        max-width: 86px;
+        padding: 3px 4px;
         border-radius: 6px;
+    }
+    .formation-container .player-slot-name-row {
+        flex-wrap: wrap !important;
+        justify-content: center !important;
+        gap: 1px 3px !important;
     }
     .slot-pos-badge {
         font-size: 0.5rem !important;
         padding: 1px 2.5px !important;
     }
     .formation-container .player-slot .player-name {
-        font-size: 0.63rem !important;
+        flex: 0 0 100% !important;
+        max-width: 100% !important;
+        text-align: center !important;
+        font-size: 0.62rem !important;
+        line-height: 1.15 !important;
+        white-space: nowrap !important;
+        overflow: hidden !important;
+        text-overflow: ellipsis !important;
     }
     .formation-container .player-slot .player-rating {
         font-size: 0.67rem !important;

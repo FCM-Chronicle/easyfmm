@@ -311,7 +311,7 @@ class MailManager {
 
                     // 메시지 인용구
                     const msgP = document.createElement('p');
-                    msgP.style.cssText = 'font-size: 0.86rem; color: #cbd5e1; margin: 4px 0 14px 0; background: rgba(0, 0, 0, 0.3); border-left: 3px solid #3b82f6; padding: 8px 12px; border-radius: 0 6px 6px 0; font-style: italic; line-height: 1.45;';
+                    msgP.style.cssText = 'font-size: 0.86rem; color: #cbd5e1; margin: 4px 0 14px 0; background: rgba(0, 0, 0, 0.3); padding: 8px 12px; border-radius: 6px; font-style: italic; line-height: 1.45;';
                     msgP.textContent = `"${offer.message}"`;
 
                     // 버튼 행

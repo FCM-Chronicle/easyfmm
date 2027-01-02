@@ -3981,7 +3981,6 @@ transferNewsStyle.textContent = `
     }
     .news-card.fm-news-row.user-transfer {
         background: rgba(163, 230, 53, 0.08);
-        border-left: 3px solid #A3E635;
     }
     .fm-col-player {
         display: flex;

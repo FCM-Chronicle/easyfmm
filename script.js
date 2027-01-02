@@ -6251,7 +6251,7 @@ function renderDatabasePlayers(teamKey) {
         let posColor = player.position === 'FW' ? '#e74c3c' : player.position === 'MF' ? '#2ecc71' : player.position === 'DF' ? '#3498db' : '#f1c40f';
 
         const row = document.createElement('div');
-        row.style.cssText = `background: rgba(0,0,0,0.3); padding: 15px; border-radius: 8px; display: flex; justify-content: space-between; align-items: center; border-left: 4px solid ${posColor};`;
+        row.style.cssText = `background: rgba(0,0,0,0.3); padding: 15px; border-radius: 8px; display: flex; justify-content: space-between; align-items: center;`;
 
         const leftDiv = document.createElement('div');
         leftDiv.style.flex = '1';

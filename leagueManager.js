@@ -609,24 +609,22 @@ const LeagueManager = {
                 let zoneBadge = '';
                 let isUclZone = false;
                 if (zoneMode === 'premier_league') {
-                    if (rank <= uclQuotas.premier_league) { zoneStyle = 'border-left: 3px solid #38BDF8; background: rgba(56,189,248,0.06);'; isUclZone = true; }
-                    else if (rank >= 18) { zoneStyle = 'border-left: 3px solid #EF4444; background: rgba(239,68,68,0.06);'; zoneBadge = '🔻'; }
+                    if (rank <= uclQuotas.premier_league) { zoneStyle = 'background: rgba(56,189,248,0.06);'; isUclZone = true; }
+                    else if (rank >= 18) { zoneStyle = 'background: rgba(239,68,68,0.06);'; zoneBadge = '🔻'; }
                 } else if (uclQuotas[zoneMode]) {
-                    if (rank <= uclQuotas[zoneMode]) { zoneStyle = 'border-left: 3px solid #38BDF8; background: rgba(56,189,248,0.06);'; isUclZone = true; }
+                    if (rank <= uclQuotas[zoneMode]) { zoneStyle = 'background: rgba(56,189,248,0.06);'; isUclZone = true; }
                 } else if (zoneMode === 'efl_championship') {
-                    if (rank <= 2) { zoneStyle = 'border-left: 3px solid #10B981; background: rgba(16,185,129,0.08);'; zoneBadge = '🔺'; }
-                    else if (rank >= 3 && rank <= 6) { zoneStyle = 'border-left: 3px solid #F59E0B; background: rgba(245,158,11,0.07);'; zoneBadge = 'PO'; }
+                    if (rank <= 2) { zoneStyle = 'background: rgba(16,185,129,0.08);'; zoneBadge = '🔺'; }
+                    else if (rank >= 3 && rank <= 6) { zoneStyle = 'background: rgba(245,158,11,0.07);'; zoneBadge = 'PO'; }
                 } else if (zoneMode === 'mls_conf') {
-                    if (rank <= 7) { zoneStyle = 'border-left: 3px solid #38BDF8; background: rgba(56,189,248,0.06);'; zoneBadge = 'PO'; }
-                    else if (rank <= 9) { zoneStyle = 'border-left: 3px solid #F59E0B; background: rgba(245,158,11,0.07);'; zoneBadge = 'WC'; }
+                    if (rank <= 7) { zoneStyle = 'background: rgba(56,189,248,0.06);'; zoneBadge = 'PO'; }
+                    else if (rank <= 9) { zoneStyle = 'background: rgba(245,158,11,0.07);'; zoneBadge = 'WC'; }
                 } else if (zoneMode === 'mls_overall') {
-                    if (rank === 1) { zoneStyle = 'border-left: 3px solid #FBBF24; background: rgba(251,191,36,0.08);'; zoneBadge = '🛡️'; }
+                    if (rank === 1) { zoneStyle = 'background: rgba(251,191,36,0.08);'; zoneBadge = '🛡️'; }
                 }
                 if (zoneStyle) {
                     if (entry.team !== gameData.selectedTeam) {
                         tr.style.cssText += zoneStyle;
-                    } else if (isUclZone) {
-                        tr.style.borderLeft = '3px solid #38BDF8';
                     }
                 }
 
